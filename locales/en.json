@@ -1,0 +1,7 @@
+{
+  "app_name": "YT SWISS KNIFE", "url": "Paste a channel, playlist, video URL, or search phrase", "fetch": "Fetch",
+  "bookmarks": "Bookmarks", "settings": "Settings", "filter": "Filter titles", "download_selected": "Download Selected",
+  "download_all": "Download All", "export": "Export", "analytics": "Analytics", "import_urls": "Import URLs",
+  "batch_txt": "Batch .txt", "batch_srt": "Batch .srt", "comments": "Export Comments", "ai_summary": "✨ AI Summary",
+  "videos": "Videos", "shorts": "Shorts", "live": "Live", "all": "All"
+}
