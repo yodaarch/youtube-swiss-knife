@@ -44,15 +44,20 @@ def _module_exists(name: str) -> bool:
 
 
 def _prepare_tcl_runtime(destination: Path, env: dict[str, str]) -> None:
-    """Expose Python 3.14's zipped Tcl/Tk libraries to PyInstaller's hook."""
+    """Expose Python 3.14+'s zipped Tcl/Tk libraries to PyInstaller's hook."""
     source = Path(sys.prefix) / "tcl"
-    pairs = (("libtcl9.0.4.zip", "tcl_library", "tcl9.0", "TCL_LIBRARY"),
-             ("libtk9.0.4.zip", "tk_library", "tk9.0", "TK_LIBRARY"))
+    if not source.is_dir():
+        return
+    specs = (
+        ("libtcl*.zip", "tcl_library", "tcl", "TCL_LIBRARY"),
+        ("libtk*.zip", "tk_library", "tk", "TK_LIBRARY"),
+    )
     extracted: dict[str, Path] = {}
-    for archive_name, prefix, folder, variable in pairs:
-        archive = source / archive_name
-        if not archive.is_file():
+    for pattern, prefix, folder, variable in specs:
+        matches = sorted(source.glob(pattern))
+        if not matches:
             return
+        archive = matches[-1]
         target = destination / folder
         target.mkdir(parents=True, exist_ok=True)
         with ZipFile(archive) as package:

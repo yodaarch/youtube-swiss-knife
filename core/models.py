@@ -54,14 +54,13 @@ class AppSettings:
     language: str = "en"
     pro_mode: bool = False
     default_download_dir: str = "downloads"
-    default_preset: str = "1080p"
+    default_preset: str = "1080p MP4"
     default_export_format: str = "csv"
     include_titles_on_export: bool = True
     max_concurrent_downloads: int = 2
     concurrent_fragments: int = 4
     retries: int = 5
     use_download_archive: bool = True
-    allow_unmerged_fallback: bool = False
     cookie_source: str = "none"
     cookie_file_path: str = ""
     proxy_url: str = ""
@@ -79,5 +78,6 @@ class AppSettings:
     notify_on_complete: bool = True
     ai_provider: str = "none"
     gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.8-flash"
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.2"

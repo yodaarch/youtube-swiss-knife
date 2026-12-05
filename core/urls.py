@@ -3,6 +3,7 @@ import re
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 _VIDEO_ID = re.compile(r"(?:v=|/shorts/|/live/|youtu\.be/)([A-Za-z0-9_-]{11})")
+_BARE_URL = re.compile(r"^(?:www\.)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?::\d+)?(?:/.*)?$")
 
 def detect_url_kind(url: str) -> str:
     p = urlsplit(url.strip()); path = p.path.rstrip("/").lower(); query = parse_qs(p.query)
@@ -20,11 +21,17 @@ def normalize_youtube_url(raw_url: str) -> str:
     netloc = p.netloc.lower()
     return urlunsplit(("https", netloc, p.path, p.query, ""))
 
-def normalize_input(raw: str) -> str:
+def normalize_input(raw: str, search_limit: int | None = None) -> str:
     value = raw.strip()
     if not value: raise ValueError("Enter a URL or search phrase.")
-    if "://" not in value and "." not in value.split(" ", 1)[0]: return "ytsearch15:" + value
-    p = urlsplit(value if "://" in value else "https://" + value)
+    if "://" not in value:
+        if " " in value or not _BARE_URL.fullmatch(value):
+            count = max(1, min(200, int(search_limit))) if search_limit else 15
+            return f"ytsearch{count}:" + value
+        candidate = "https://" + value
+    else:
+        candidate = value
+    p = urlsplit(candidate)
     if p.scheme.lower() not in {"http", "https"} or not p.hostname: raise ValueError("Only http and https URLs are supported.")
     if (p.hostname or "").lower().endswith(("youtube.com", "youtu.be")):
         return normalize_youtube_url(value)

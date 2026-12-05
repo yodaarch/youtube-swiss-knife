@@ -19,7 +19,9 @@ def summarize_transcript(transcript: str, provider: str, *, api_key="", model="g
         except (URLError,TimeoutError) as exc: raise RuntimeError(f"Could not reach Gemini: {exc}") from None
         output=payload.get("output_text")
         if not output:
-            output="\n".join(part.get("text","") for step in payload.get("steps",[]) for part in step.get("content",[]) if part.get("type")=="text")
+            steps=payload.get("steps",[])
+            model_steps=[s for s in steps if s.get("type")=="model_output"] or steps
+            output="\n".join(part.get("text","") for step in model_steps for part in step.get("content",[]) if part.get("type")=="text")
         if not output:raise RuntimeError("Gemini returned no summary text.")
         return output.strip()
     if provider=="ollama":

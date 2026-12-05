@@ -52,3 +52,8 @@ class QueueDatabase:
                 marks=",".join("?" for _ in statuses); rows=db.execute(f"SELECT payload FROM download_jobs WHERE status IN ({marks}) ORDER BY updated_at DESC",tuple(statuses)).fetchall()
             else: rows=db.execute("SELECT payload FROM download_jobs ORDER BY updated_at DESC").fetchall()
         return [json.loads(row["payload"]) for row in rows]
+    def delete_statuses(self, statuses):
+        if not statuses: return
+        marks=",".join("?" for _ in statuses)
+        with self._connect() as db:
+            db.execute(f"DELETE FROM download_jobs WHERE status IN ({marks})", tuple(statuses))

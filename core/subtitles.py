@@ -1,4 +1,12 @@
+import html
 import re
+
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _clean_cue_line(line: str) -> str:
+    return html.unescape(_TAG_RE.sub("", line)).strip()
+
 
 def vtt_to_clean_text(content: str) -> str:
     lines=[]; seen=""; note=False
@@ -9,8 +17,8 @@ def vtt_to_clean_text(content: str) -> str:
         if note:
             if not line: note=False
             continue
-        if not line or line.startswith(("WEBVTT", "Kind:", "Language:")) or "-->" in line or line.isdigit(): continue
-        clean=re.sub(r"<[^>]+>","",line).strip()
+        if not line or line.startswith(("WEBVTT", "Kind:", "Language:", "STYLE", "REGION")) or "-->" in line or line.isdigit(): continue
+        clean=_clean_cue_line(line)
         if clean and clean != seen: lines.append(clean); seen=clean
     return "\n".join(lines)
 
@@ -44,6 +52,8 @@ def vtt_to_srt(content: str) -> str:
         if line.startswith(("WEBVTT", "Kind:", "Language:", "STYLE", "REGION")): continue
         if "-->" in line:
             flush(); cue=[]; times=line.split("-->",1); start=f"{_srt_time(times[0].strip())} --> {_srt_time(times[1].strip())}"
-        elif start is not None: cue.append(line)
+        elif start is not None:
+            clean=_clean_cue_line(line)
+            if clean: cue.append(clean)
     flush()
     return "\n".join(out).rstrip()+("\n" if out else "")

@@ -13,9 +13,10 @@ REQUIRED_PACKAGES = {"yt_dlp": "yt-dlp[default,deno]", "customtkinter": "customt
 UPDATE_CHECK_TTL = 24 * 60 * 60
 DEFAULT_SETTINGS = {
     "theme": "dark", "language": "en", "pro_mode": False,
-    "default_download_dir": str(ROOT / "downloads"), "default_preset": "1080p",
+    "default_download_dir": str(ROOT / "downloads"), "default_preset": "1080p MP4",
     "default_export_format": "csv", "include_titles_on_export": True,
     "max_concurrent_downloads": 2, "concurrent_fragments": 4, "retries": 5,
-    "use_download_archive": True, "allow_unmerged_fallback": False,
+    "use_download_archive": True,
     "filename_template": "%(title)s [%(id)s].%(ext)s",
+    "gemini_model": "gemini-3.8-flash",
 }
