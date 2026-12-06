@@ -23,9 +23,16 @@ from core.fetcher import TaskCancelled as FetchCancelled, export_transcripts, ex
 from core.i18n import Translator
 from core.storage import JsonStore
 from core.urls import normalize_input, parse_limit, parse_timestamp
-from ui.components import KpiCard, SegmentedNav, StatusPill, ToastManager
+from ui.components import KeywordBarCanvas, KpiCard, SegmentedNav, StatusPill, ToastManager
 from ui.dialogs import AiSummaryDialog, BookmarksDialog, LEGACY_PRESET_MAP, PRESET_VALUES, SettingsDialog
-from ui.theme import apply_treeview_style, configure_tree_tags, resolve_palette
+from ui.theme import (
+    apply_treeview_style,
+    configure_tree_tags,
+    get_appearance_mode,
+    normalize_theme_key,
+    resolve_palette,
+    resolve_ui_template,
+)
 
 ACTIVE_STATUSES = {"queued", "downloading", "processing", "paused"}
 
@@ -40,6 +47,7 @@ class MainWindow(ctk.CTk):
         self.store = JsonStore(root_dir)
         self.bookmarks = self.store.migrate_bookmarks(Path(root_dir).parent)
         self.settings = self.store.load_settings()
+        self.settings.theme = normalize_theme_key(self.settings.theme)
         self.channel = None
         self.translator = Translator(locale_dir or LOCALE_DIR, self.settings.language)
         if isinstance(self.bookmarks, dict):
@@ -61,24 +69,30 @@ class MainWindow(ctk.CTk):
         self._progress_mode = "idle"
         self._last_summary_title = ""
         self._report = report
+        self._filter_after = None
+        self._analytics_dirty = True
+        self._queue_dirty = True
+        self._top_ranked_urls: dict[str, str] = {}
 
         self.download_queue = DownloadQueue(root_dir, self.events, self.settings.max_concurrent_downloads, settings=self.settings)
         self._jobs_cache = {job["job_id"]: job for job in self.download_queue.list_jobs()}
 
-        ctk.set_appearance_mode({"dark": "Dark", "light": "Light", "system": "System"}.get(self.settings.theme, "Dark"))
+        self._appearance_mode = get_appearance_mode(self.settings.theme)
+        ctk.set_appearance_mode(self._appearance_mode)
         self.palette = resolve_palette(self.settings.theme)
+        self.ui_template = resolve_ui_template(getattr(self.settings, "ui_template", "standard"))
         self.configure(fg_color=self.palette["bg"])
-        apply_treeview_style(self, self.palette)
+        apply_treeview_style(self, self.palette, self.ui_template)
 
         self.clipboard_last = ""
         self.quick_download_pending = False
         self.toast = ToastManager(self, self.palette)
 
         self._build(report)
+        self._apply_ui_template()
         self._refresh_queue()
-        self._refresh_analytics()
         self.after(100, self._poll)
-        self.after(1200, self._check_clipboard)
+        self.after(1800, self._check_clipboard)
 
     # ------------------------------------------------------------------ Layout
     def _build(self, report):
@@ -92,14 +106,14 @@ class MainWindow(ctk.CTk):
         self.header.grid_columnconfigure(1, weight=1)
 
         brand = ctk.CTkFrame(self.header, fg_color="transparent")
-        brand.grid(row=0, column=0, padx=(16, 12), pady=12)
+        brand.grid(row=0, column=0, padx=(16, 12), pady=11)
         self.brand_badge = ctk.CTkLabel(brand, text="▶", width=28, height=28, corner_radius=7, fg_color=p["accent"], text_color="#ffffff", font=("Segoe UI", 12, "bold"))
         self.brand_badge.pack(side="left", padx=(0, 8))
         self.brand_label = ctk.CTkLabel(brand, text="YT SWISS KNIFE", text_color=p["text"], font=("Segoe UI", 16, "bold"))
         self.brand_label.pack(side="left")
 
         omnibox = ctk.CTkFrame(self.header, fg_color="transparent")
-        omnibox.grid(row=0, column=1, sticky="ew", padx=6, pady=10)
+        omnibox.grid(row=0, column=1, sticky="ew", padx=6, pady=9)
         omnibox.grid_columnconfigure(0, weight=1)
         self.url = ctk.CTkEntry(
             omnibox,
@@ -153,7 +167,7 @@ class MainWindow(ctk.CTk):
         self.stop_button.grid(row=0, column=3)
 
         right_head = ctk.CTkFrame(self.header, fg_color="transparent")
-        right_head.grid(row=0, column=2, padx=(8, 16), pady=10)
+        right_head.grid(row=0, column=2, padx=(8, 16), pady=9)
         self.save_bookmark_button = ctk.CTkButton(right_head, text="★ Save", width=72, height=34, corner_radius=8, fg_color=p["secondary"], hover_color=p["secondary_hover"], text_color=p["text"], command=self._save_bookmark)
         self.save_bookmark_button.pack(side="left", padx=3)
         self.bookmarks_button = ctk.CTkButton(right_head, text="Bookmarks", width=92, height=34, corner_radius=8, fg_color=p["secondary"], hover_color=p["secondary_hover"], text_color=p["text"], command=self._open_bookmarks)
@@ -166,7 +180,7 @@ class MainWindow(ctk.CTk):
 
         # Row 1: Navigation & Telemetry Strip
         self.nav_strip = ctk.CTkFrame(self, fg_color="transparent")
-        self.nav_strip.grid(row=1, column=0, sticky="ew", padx=16, pady=(10, 4))
+        self.nav_strip.grid(row=1, column=0, sticky="ew", padx=16, pady=(9, 4))
 
         self.nav = SegmentedNav(
             self.nav_strip,
@@ -209,20 +223,23 @@ class MainWindow(ctk.CTk):
         self.clipboard_dismiss_button = ctk.CTkButton(self.clipboard_banner, text="✕", width=30, height=28, fg_color="transparent", hover_color=p["surface_hover"], text_color=p["text_muted"], command=self.clipboard_banner.grid_remove)
         self.clipboard_dismiss_button.pack(side="left", padx=(2, 8), pady=5)
 
-        # Row 3: Integrated Workspace Container
-        self.workspace = ctk.CTkFrame(self, fg_color="transparent")
+        # Row 3: Stacked Workspace Container — all 3 views gridded ONCE for instant tkraise() switching!
+        self.workspace = ctk.CTkFrame(self, fg_color=p["bg"])
         self.workspace.grid(row=3, column=0, sticky="nsew", padx=16, pady=(4, 8))
         self.workspace.grid_rowconfigure(0, weight=1)
         self.workspace.grid_columnconfigure(0, weight=1)
 
-        self.explorer_view = ctk.CTkFrame(self.workspace, fg_color="transparent")
-        self.queue_view = ctk.CTkFrame(self.workspace, fg_color="transparent")
-        self.analytics_view = ctk.CTkFrame(self.workspace, fg_color="transparent")
+        self.explorer_view = ctk.CTkFrame(self.workspace, fg_color=p["bg"], corner_radius=0)
+        self.queue_view = ctk.CTkFrame(self.workspace, fg_color=p["bg"], corner_radius=0)
+        self.analytics_view = ctk.CTkFrame(self.workspace, fg_color=p["bg"], corner_radius=0)
+
+        for view in (self.analytics_view, self.queue_view, self.explorer_view):
+            view.grid(row=0, column=0, sticky="nsew")
 
         self._build_explorer(self.explorer_view)
         self._build_queue_view(self.queue_view)
         self._build_analytics_view(self.analytics_view)
-        self._switch_view("explorer")
+        self.explorer_view.tkraise()
 
         # Row 4: Bottom Status & Live Progress Strip
         self.statusbar = ctk.CTkFrame(self, fg_color=p["surface"], corner_radius=0, height=34)
@@ -259,8 +276,8 @@ class MainWindow(ctk.CTk):
         self.filter_bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
 
         self.filter = ctk.CTkEntry(self.filter_bar, placeholder_text="Filter titles or channels", width=210, height=30, corner_radius=8, fg_color=p["surface_alt"], border_color=p["border"], text_color=p["text"])
-        self.filter.pack(side="left", padx=(10, 8), pady=7)
-        self.filter.bind("<KeyRelease>", lambda _e: self._render())
+        self.filter.pack(side="left", padx=(10, 8), pady=6)
+        self.filter.bind("<KeyRelease>", self._schedule_filter)
 
         self.dur_nav = SegmentedNav(
             self.filter_bar,
@@ -268,7 +285,7 @@ class MainWindow(ctk.CTk):
             p,
             self._set_duration_filter,
         )
-        self.dur_nav.pack(side="left", padx=(0, 8), pady=5)
+        self.dur_nav.pack(side="left", padx=(0, 8), pady=4)
 
         self.content_tab = ctk.CTkOptionMenu(
             self.filter_bar,
@@ -281,25 +298,25 @@ class MainWindow(ctk.CTk):
             text_color=p["text"],
         )
         self.content_tab.set("All")
-        self.content_tab.pack(side="left", padx=(0, 8), pady=7)
+        self.content_tab.pack(side="left", padx=(0, 8), pady=6)
 
         self.select_all_button = ctk.CTkButton(self.filter_bar, text="Select All", width=82, height=30, fg_color=p["secondary"], hover_color=p["secondary_hover"], text_color=p["text"], command=self._select_all_filtered)
-        self.select_all_button.pack(side="left", padx=3, pady=7)
+        self.select_all_button.pack(side="left", padx=3, pady=6)
         self.clear_sel_button = ctk.CTkButton(self.filter_bar, text="Clear", width=62, height=30, fg_color=p["secondary"], hover_color=p["secondary_hover"], text_color=p["text"], command=self._clear_selection)
-        self.clear_sel_button.pack(side="left", padx=3, pady=7)
+        self.clear_sel_button.pack(side="left", padx=3, pady=6)
 
         self.selection_summary = ctk.StringVar(value="0 selected")
         self.selection_badge = ctk.CTkLabel(self.filter_bar, textvariable=self.selection_summary, fg_color=p["pill_bg"], text_color=p["text_muted"], corner_radius=12, padx=10, height=26, font=("Segoe UI", 11))
-        self.selection_badge.pack(side="right", padx=10, pady=7)
+        self.selection_badge.pack(side="right", padx=10, pady=6)
 
         # Split Body: Table (Left) + Inspector (Right)
-        body = ctk.CTkFrame(parent, fg_color="transparent")
-        body.grid(row=1, column=0, sticky="nsew")
-        body.grid_columnconfigure(0, weight=1)
-        body.grid_columnconfigure(1, weight=0)
-        body.grid_rowconfigure(0, weight=1)
+        self.explorer_body = ctk.CTkFrame(parent, fg_color="transparent")
+        self.explorer_body.grid(row=1, column=0, sticky="nsew")
+        self.explorer_body.grid_columnconfigure(0, weight=1)
+        self.explorer_body.grid_columnconfigure(1, weight=0)
+        self.explorer_body.grid_rowconfigure(0, weight=1)
 
-        self.table_card = ctk.CTkFrame(body, fg_color=p["surface"], border_width=1, border_color=p["border"], corner_radius=12)
+        self.table_card = ctk.CTkFrame(self.explorer_body, fg_color=p["surface"], border_width=1, border_color=p["border"], corner_radius=12)
         self.table_card.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         self.table_card.grid_rowconfigure(0, weight=1)
         self.table_card.grid_columnconfigure(0, weight=1)
@@ -326,7 +343,8 @@ class MainWindow(ctk.CTk):
 
         # Empty-state overlay inside table card
         self.empty_state = ctk.CTkFrame(self.table_card, fg_color=p["surface"])
-        ctk.CTkLabel(self.empty_state, text="▶", width=48, height=48, corner_radius=14, fg_color=p["accent_soft"], text_color=p["accent"], font=("Segoe UI", 20, "bold")).pack(pady=(0, 12))
+        self.empty_icon = ctk.CTkLabel(self.empty_state, text="▶", width=48, height=48, corner_radius=14, fg_color=p["accent_soft"], text_color=p["accent"], font=("Segoe UI", 20, "bold"))
+        self.empty_icon.pack(pady=(0, 12))
         self.empty_title = ctk.CTkLabel(self.empty_state, text="Ready to explore YouTube", text_color=p["text"], font=("Segoe UI", 16, "bold"))
         self.empty_title.pack(pady=(0, 6))
         self.empty_sub = ctk.CTkLabel(
@@ -341,7 +359,7 @@ class MainWindow(ctk.CTk):
         self.empty_import_btn = ctk.CTkButton(self.empty_state, text="Import URLs (.txt)", width=150, height=34, fg_color=p["secondary"], hover_color=p["secondary_hover"], text_color=p["text"], command=self._import_urls)
         self.empty_import_btn.pack()
 
-        # Context menu
+        # Context menu (includes inspector actions too so Focus / Wide Table mode has full access!)
         self.menu = tk.Menu(self, tearoff=False)
         self.menu.add_command(label="Download Selected", command=self._download_selected_or_focused)
         self.menu.add_command(label="⬇ Download All", command=self._download_all)
@@ -350,16 +368,22 @@ class MainWindow(ctk.CTk):
         self.menu.add_command(label="Copy URL", command=self._copy_focused_url)
         self.menu.add_command(label="Copy Title", command=self._copy_focused_title)
         self.menu.add_separator()
-        self.menu.add_command(label="Export", command=self._export)
+        self.menu.add_command(label="✨ AI Summary", command=self._ai_summary)
+        self.menu.add_command(label="Save HD Thumbnail", command=self._save_thumbnail)
+        self.menu.add_command(label="Transcript (.txt)", command=lambda: self._save_transcript("txt"))
+        self.menu.add_command(label="Subtitles (.srt)", command=lambda: self._save_transcript("srt"))
+        self.menu.add_command(label="Export Comments", command=self._export_comments)
+        self.menu.add_separator()
+        self.menu.add_command(label="Export List", command=self._export)
         self.menu.add_command(label="Remove", command=self._remove_selected)
         self.tree.bind("<Button-3>", self._context_menu)
 
         # Right Inspector Card
-        self.side_card = ctk.CTkFrame(body, width=308, fg_color=p["surface"], border_width=1, border_color=p["border"], corner_radius=12)
+        self.side_card = ctk.CTkFrame(self.explorer_body, width=308, fg_color=p["surface"], border_width=1, border_color=p["border"], corner_radius=12)
         self.side_card.grid(row=0, column=1, sticky="nsew")
         self.side_card.grid_propagate(False)
 
-        self.thumb_box = ctk.CTkFrame(self.side_card, fg_color=p["surface_alt"], corner_radius=10, height=166)
+        self.thumb_box = ctk.CTkFrame(self.side_card, fg_color=p["surface_alt"], corner_radius=10, height=164)
         self.thumb_box.pack(fill="x", padx=12, pady=(12, 10))
         self.thumb_box.pack_propagate(False)
         self.thumb = ctk.CTkLabel(self.thumb_box, text="Select a video", text_color=p["text_muted"], font=("Segoe UI", 12))
@@ -414,7 +438,6 @@ class MainWindow(ctk.CTk):
         self.preset.set(default_preset if default_preset in PRESET_VALUES else PRESET_VALUES[0])
         self.preset.pack(side="left", padx=(0, 8))
 
-        # Right-side utility buttons
         self.batch_srt_button = ctk.CTkButton(actions, text="Batch .srt", width=86, height=34, fg_color=p["secondary"], hover_color=p["secondary_hover"], text_color=p["text"], command=lambda: self._batch_transcripts("srt"))
         self.batch_srt_button.pack(side="right", padx=(4, 0))
         self.batch_txt_button = ctk.CTkButton(actions, text="Batch .txt", width=86, height=34, fg_color=p["secondary"], hover_color=p["secondary_hover"], text_color=p["text"], command=lambda: self._batch_transcripts("txt"))
@@ -426,7 +449,8 @@ class MainWindow(ctk.CTk):
 
         # Expandable Pro Controls Row
         self.pro_controls = ctk.CTkFrame(self.dock, fg_color=p["surface_alt"], corner_radius=8)
-        ctk.CTkLabel(self.pro_controls, text="PRO", fg_color=p["accent_soft"], text_color=p["accent"], corner_radius=6, padx=7, font=("Segoe UI", 10, "bold")).pack(side="left", padx=(10, 8), pady=6)
+        self.pro_badge = ctk.CTkLabel(self.pro_controls, text="PRO", fg_color=p["accent_soft"], text_color=p["accent"], corner_radius=6, padx=7, font=("Segoe UI", 10, "bold"))
+        self.pro_badge.pack(side="left", padx=(10, 8), pady=6)
         self.limit_entry = ctk.CTkEntry(self.pro_controls, placeholder_text="Limit (e.g. 50)", width=110, height=30, fg_color=p["surface"], border_color=p["border"], text_color=p["text"])
         self.limit_entry.pack(side="left", padx=4, pady=6)
         self.deep_scan = ctk.BooleanVar(value=False)
@@ -444,21 +468,19 @@ class MainWindow(ctk.CTk):
         parent.grid_columnconfigure(0, weight=1)
         parent.grid_rowconfigure(2, weight=1)
 
-        # Row 0: KPI Summary Strip
         kpi_row = ctk.CTkFrame(parent, fg_color="transparent")
         kpi_row.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         for i in range(4):
             kpi_row.grid_columnconfigure(i, weight=1)
-        self.kpi_q_active = KpiCard(kpi_row, "Downloading", "0", p, "Active right now", accent=p["info"])
+        self.kpi_q_active = KpiCard(kpi_row, "Downloading", "0", p, "Active right now", accent="info")
         self.kpi_q_active.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self.kpi_q_queued = KpiCard(kpi_row, "Queued / Paused", "0", p, "Waiting in queue", accent=p["warning"])
+        self.kpi_q_queued = KpiCard(kpi_row, "Queued / Paused", "0", p, "Waiting in queue", accent="warning")
         self.kpi_q_queued.grid(row=0, column=1, sticky="ew", padx=6)
-        self.kpi_q_done = KpiCard(kpi_row, "Completed", "0", p, "Saved successfully", accent=p["success"])
+        self.kpi_q_done = KpiCard(kpi_row, "Completed", "0", p, "Saved successfully", accent="success")
         self.kpi_q_done.grid(row=0, column=2, sticky="ew", padx=6)
-        self.kpi_q_failed = KpiCard(kpi_row, "Failed / Skipped", "0", p, "Needs retry or archived", accent=p["danger"])
+        self.kpi_q_failed = KpiCard(kpi_row, "Failed / Skipped", "0", p, "Needs retry or archived", accent="danger")
         self.kpi_q_failed.grid(row=0, column=3, sticky="ew", padx=(6, 0))
 
-        # Row 1: Sub-tabs + Controls
         self.queue_bar = ctk.CTkFrame(parent, fg_color=p["surface"], border_width=1, border_color=p["border"], corner_radius=10)
         self.queue_bar.grid(row=1, column=0, sticky="ew", pady=(0, 8))
         self.queue_sub_nav = SegmentedNav(self.queue_bar, [("active", "Active Queue"), ("history", "History")], p, self._switch_queue_subtab)
@@ -479,7 +501,6 @@ class MainWindow(ctk.CTk):
             btn.pack(side="right", padx=3, pady=7)
             self._queue_action_btns.append(btn)
 
-        # Row 2: Queue / History Trees inside rounded card
         self.queue_card = ctk.CTkFrame(parent, fg_color=p["surface"], border_width=1, border_color=p["border"], corner_radius=12)
         self.queue_card.grid(row=2, column=0, sticky="nsew")
         self.queue_card.grid_rowconfigure(0, weight=1)
@@ -500,75 +521,85 @@ class MainWindow(ctk.CTk):
             self.history_tree.column(col, width=width, anchor="w", stretch=(col in {"title", "file"}))
         self.history_tree.bind("<Double-1>", lambda _e: self._open_file())
 
-        self.queue_scroll = ttk.Scrollbar(self.queue_card, orient="vertical", style="YSK.Vertical.TScrollbar")
+        # Stack both trees ONCE for instant tkraise() switching
+        self.history_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
+        self.queue_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
+        self.queue_scroll = ttk.Scrollbar(self.queue_card, orient="vertical", command=self.queue_tree.yview, style="YSK.Vertical.TScrollbar")
         self.queue_scroll.grid(row=0, column=1, sticky="ns", padx=(0, 4), pady=6)
-        self._switch_queue_subtab("active")
+        self.queue_tree.configure(yscrollcommand=self.queue_scroll.set)
+        self.history_tree.configure(yscrollcommand=self.queue_scroll.set)
+        self.queue_tree.tkraise()
 
     def _build_analytics_view(self, parent):
         p = self.palette
         parent.grid_columnconfigure(0, weight=1)
         parent.grid_rowconfigure(1, weight=1)
 
-        # Row 0: 4 KPI Cards
         top = ctk.CTkFrame(parent, fg_color="transparent")
         top.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         for i in range(4):
             top.grid_columnconfigure(i, weight=1)
         self.kpi_a_count = KpiCard(top, "Loaded Videos", "0", p, "In current session")
         self.kpi_a_count.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self.kpi_a_views = KpiCard(top, "Total Views", "0", p, "Across fetched items", accent=p["accent"])
+        self.kpi_a_views = KpiCard(top, "Total Views", "0", p, "Across fetched items", accent="accent")
         self.kpi_a_views.grid(row=0, column=1, sticky="ew", padx=6)
         self.kpi_a_avg = KpiCard(top, "Average Views", "0", p, "Median: 0")
         self.kpi_a_avg.grid(row=0, column=2, sticky="ew", padx=6)
         self.kpi_a_time = KpiCard(top, "Total Watch Time", "0:00", p, "Avg duration: —")
         self.kpi_a_time.grid(row=0, column=3, sticky="ew", padx=(6, 0))
 
-        # Row 1: Two-column visual breakdown
         split = ctk.CTkFrame(parent, fg_color="transparent")
         split.grid(row=1, column=0, sticky="nsew")
         split.grid_columnconfigure(0, weight=1)
         split.grid_columnconfigure(1, weight=1)
         split.grid_rowconfigure(0, weight=1)
 
+        # Left: ultra-fast single-canvas keyword bar chart
         self.kw_card = ctk.CTkFrame(split, fg_color=p["surface"], border_width=1, border_color=p["border"], corner_radius=12)
         self.kw_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         self.kw_heading = ctk.CTkLabel(self.kw_card, text="Top Title Keywords", font=("Segoe UI", 14, "bold"), text_color=p["text"], anchor="w")
         self.kw_heading.pack(fill="x", padx=16, pady=(14, 6))
-        self.kw_scroll = ctk.CTkScrollableFrame(self.kw_card, fg_color="transparent")
-        self.kw_scroll.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.kw_canvas = KeywordBarCanvas(self.kw_card, p)
+        self.kw_canvas.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
+        # Right: fast Treeview leaderboard (zero widget destruction/creation lag!)
         self.top_vid_card = ctk.CTkFrame(split, fg_color=p["surface"], border_width=1, border_color=p["border"], corner_radius=12)
         self.top_vid_card.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
-        self.top_vid_heading = ctk.CTkLabel(self.top_vid_card, text="Top Videos by Views", font=("Segoe UI", 14, "bold"), text_color=p["text"], anchor="w")
-        self.top_vid_heading.pack(fill="x", padx=16, pady=(14, 6))
-        self.top_vid_scroll = ctk.CTkScrollableFrame(self.top_vid_card, fg_color="transparent")
-        self.top_vid_scroll.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.top_vid_card.grid_rowconfigure(1, weight=1)
+        self.top_vid_card.grid_columnconfigure(0, weight=1)
+        self.top_vid_heading = ctk.CTkLabel(self.top_vid_card, text="Top Videos by Views  (double-click to open)", font=("Segoe UI", 14, "bold"), text_color=p["text"], anchor="w")
+        self.top_vid_heading.grid(row=0, column=0, columnspan=2, sticky="ew", padx=16, pady=(14, 6))
+        self.top_vid_tree = ttk.Treeview(self.top_vid_card, columns=("rank", "title", "views", "duration"), show="headings", selectmode="browse", style="YSK.Treeview")
+        configure_tree_tags(self.top_vid_tree, p)
+        for col, label, width, anchor in (("rank", "#", 40, "center"), ("title", "Title", 290, "w"), ("views", "Views", 95, "e"), ("duration", "Time", 72, "e")):
+            self.top_vid_tree.heading(col, text=label)
+            self.top_vid_tree.column(col, width=width, anchor=anchor, stretch=(col == "title"))
+        self.top_vid_tree.grid(row=1, column=0, sticky="nsew", padx=(8, 0), pady=(0, 10))
+        tv_scroll = ttk.Scrollbar(self.top_vid_card, orient="vertical", command=self.top_vid_tree.yview, style="YSK.Vertical.TScrollbar")
+        tv_scroll.grid(row=1, column=1, sticky="ns", padx=(0, 6), pady=(0, 10))
+        self.top_vid_tree.configure(yscrollcommand=tv_scroll.set)
+        self.top_vid_tree.bind("<Double-1>", self._open_top_video)
 
     # -------------------------------------------------------------- Navigation
     def _switch_view(self, key: str):
-        for name, frame in (("explorer", self.explorer_view), ("queue", self.queue_view), ("analytics", self.analytics_view)):
-            if name == key:
-                frame.grid(row=0, column=0, sticky="nsew")
-            else:
-                frame.grid_forget()
-        if key == "queue":
+        view_map = {"explorer": self.explorer_view, "queue": self.queue_view, "analytics": self.analytics_view}
+        target = view_map.get(key)
+        if target is not None:
+            target.tkraise()
+        if key == "queue" and self._queue_dirty:
             self._refresh_queue()
-        elif key == "analytics":
+        elif key == "analytics" and self._analytics_dirty:
             self._refresh_analytics()
 
     def _switch_queue_subtab(self, key: str):
         if key == "active":
-            self.history_tree.grid_forget()
-            self.queue_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
+            self.queue_tree.tkraise()
             self.queue_scroll.configure(command=self.queue_tree.yview)
-            self.queue_tree.configure(yscrollcommand=self.queue_scroll.set)
         else:
-            self.queue_tree.grid_forget()
-            self.history_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
+            self.history_tree.tkraise()
             self.queue_scroll.configure(command=self.history_tree.yview)
-            self.history_tree.configure(yscrollcommand=self.queue_scroll.set)
 
-    # ------------------------------------------------------ Theme & i18n
+    # -------------------------------------------------- Theme, Template & i18n
     @staticmethod
     def _version():
         return get_engine_version()
@@ -576,15 +607,42 @@ class MainWindow(ctk.CTk):
     def t(self, key):
         return self.translator.t(key)
 
+    def _apply_ui_template(self):
+        tpl = resolve_ui_template(getattr(self.settings, "ui_template", "standard"))
+        self.ui_template = tpl
+        apply_treeview_style(self, self.palette, tpl)
+        px, py = tpl["pad_x"], tpl["pad_y"]
+        self.nav_strip.grid_configure(padx=px, pady=(py + 1, 4))
+        self.workspace.grid_configure(padx=px, pady=(4, py))
+        if tpl["show_inspector"]:
+            self.table_card.grid_configure(padx=(0, 10))
+            self.side_card.configure(width=tpl["inspector_width"])
+            self.side_card.grid(row=0, column=1, sticky="nsew")
+            self.thumb_box.configure(height=tpl["thumb_height"])
+            wrap = max(210, tpl["inspector_width"] - 30)
+            self.inspector_title.configure(wraplength=wrap)
+            self.inspector.configure(wraplength=wrap)
+        else:
+            self.side_card.grid_forget()
+            self.table_card.grid_configure(padx=0)
+
     def _apply_theme(self):
-        ctk.set_appearance_mode({"dark": "Dark", "light": "Light", "system": "System"}.get(self.settings.theme, "Dark"))
+        self.settings.theme = normalize_theme_key(self.settings.theme)
+        new_appearance = get_appearance_mode(self.settings.theme)
+        if new_appearance != self._appearance_mode:
+            self._appearance_mode = new_appearance
+            ctk.set_appearance_mode(new_appearance)
         self.palette = resolve_palette(self.settings.theme)
+        self.ui_template = resolve_ui_template(getattr(self.settings, "ui_template", "standard"))
         p = self.palette
         self.configure(fg_color=p["bg"])
-        apply_treeview_style(self, p)
+        apply_treeview_style(self, p, self.ui_template)
         self.toast.apply_palette(p)
         if not hasattr(self, "header"):
             return
+        self.workspace.configure(fg_color=p["bg"])
+        for view in (self.explorer_view, self.queue_view, self.analytics_view):
+            view.configure(fg_color=p["bg"])
         self.header.configure(fg_color=p["surface"])
         self.brand_badge.configure(fg_color=p["accent"])
         self.brand_label.configure(text_color=p["text"])
@@ -594,9 +652,9 @@ class MainWindow(ctk.CTk):
         self.nav.apply_palette(p)
         self.dur_nav.apply_palette(p)
         self.queue_sub_nav.apply_palette(p)
-        self.pill_engine.update_state(palette=p)
-        self.pill_js.update_state(palette=p)
-        self.pill_ffmpeg.update_state(palette=p)
+        self.pill_engine.update_state(dot_color=p["success"], palette=p)
+        self.pill_js.update_state(dot_color=p["success"] if self._report.deno_ready else p["warning"], palette=p)
+        self.pill_ffmpeg.update_state(dot_color=p["success"] if self._report.ffmpeg_ready else p["warning"], palette=p)
         self.statusbar.configure(fg_color=p["surface"])
         self.status_label.configure(text_color=p["text_muted"])
         self.progress_bar.configure(fg_color=p["surface_alt"], progress_color=p["accent"])
@@ -604,6 +662,7 @@ class MainWindow(ctk.CTk):
             card.configure(fg_color=p["surface"], border_color=p["border"])
         self.kw_heading.configure(text_color=p["text"])
         self.top_vid_heading.configure(text_color=p["text"])
+        self.kw_canvas.apply_palette(p)
         for btn in (
             self.save_bookmark_button, self.bookmarks_button, self.settings_button, self.repair_button,
             self.select_all_button, self.clear_sel_button, self.save_thumb_button, self.comments_button,
@@ -623,12 +682,14 @@ class MainWindow(ctk.CTk):
             entry.configure(fg_color=p["surface"], border_color=p["border"], text_color=p["text"])
         self.pro_switch.configure(progress_color=p["accent"], text_color=p["text"])
         self.deep_scan_cb.configure(fg_color=p["accent"], hover_color=p["accent_hover"], text_color=p["text"])
+        self.pro_badge.configure(fg_color=p["accent_soft"], text_color=p["accent"])
         for idx, btn in enumerate(self._queue_action_btns):
             if idx == 0:
                 btn.configure(fg_color=p["danger"], hover_color=p["danger_hover"], text_color="#ffffff")
             else:
                 btn.configure(fg_color=p["secondary"], hover_color=p["secondary_hover"], text_color=p["text"])
         self.empty_state.configure(fg_color=p["surface"])
+        self.empty_icon.configure(fg_color=p["accent_soft"], text_color=p["accent"])
         self.empty_title.configure(text_color=p["text"])
         self.empty_sub.configure(text_color=p["text_muted"])
         self.thumb_box.configure(fg_color=p["surface_alt"])
@@ -641,11 +702,15 @@ class MainWindow(ctk.CTk):
         self.clipboard_label.configure(text_color=p["text"])
         for kpi in (self.kpi_q_active, self.kpi_q_queued, self.kpi_q_done, self.kpi_q_failed, self.kpi_a_count, self.kpi_a_views, self.kpi_a_avg, self.kpi_a_time):
             kpi.apply_palette(p)
-        for tree in (self.tree, self.queue_tree, self.history_tree):
+        for tree in (self.tree, self.queue_tree, self.history_tree, self.top_vid_tree):
             configure_tree_tags(tree, p)
-        self._render()
-        self._refresh_queue()
-        self._refresh_analytics()
+        self._apply_ui_template()
+        self._queue_dirty = True
+        self._analytics_dirty = True
+        if self.nav.current == "queue":
+            self._refresh_queue()
+        elif self.nav.current == "analytics":
+            self._refresh_analytics()
 
     def _apply_translations(self):
         self.brand_label.configure(text=self.t("app_name"))
@@ -697,7 +762,15 @@ class MainWindow(ctk.CTk):
 
     # -------------------------------------------------------- Progress & Workers
     def _set_progress(self, mode: str, fraction: float = 0.0):
-        if mode == "indeterminate":
+        if mode == "idle":
+            if self._progress_mode == "idle":
+                return  # Zero redundant CTk canvas redraws while idle!
+            if self._progress_mode == "indeterminate":
+                self.progress_bar.stop()
+            self.progress_bar.configure(mode="determinate")
+            self.progress_bar.set(0)
+            self._progress_mode = "idle"
+        elif mode == "indeterminate":
             if self._progress_mode != "indeterminate":
                 self.progress_bar.configure(mode="indeterminate")
                 self.progress_bar.start()
@@ -709,12 +782,6 @@ class MainWindow(ctk.CTk):
                 self.progress_bar.configure(mode="determinate")
                 self._progress_mode = "determinate"
             self.progress_bar.set(max(0.0, min(1.0, fraction)))
-        else:
-            if self._progress_mode == "indeterminate":
-                self.progress_bar.stop()
-            self.progress_bar.configure(mode="determinate")
-            self.progress_bar.set(0)
-            self._progress_mode = "idle"
 
     def _sync_progress_bar(self):
         if self._busy_tasks > 0:
@@ -771,7 +838,7 @@ class MainWindow(ctk.CTk):
         try:
             if self.settings.clipboard_watcher and self.focus_get() is not None:
                 value = self.clipboard_get().strip()
-                if value and value != self.clipboard_last and ("http://" in value.lower() or "https://" in value.lower() or value.lower().startswith("www.")):
+                if value and len(value) < 500 and value != self.clipboard_last and ("http://" in value.lower() or "https://" in value.lower() or value.lower().startswith("www.")):
                     try:
                         normalize_input(value)
                     except ValueError:
@@ -784,7 +851,7 @@ class MainWindow(ctk.CTk):
                         self.clipboard_banner.grid(row=2, column=0, sticky="ew", padx=16, pady=(2, 4))
         except tk.TclError:
             pass
-        self.after(1200, self._check_clipboard)
+        self.after(1800, self._check_clipboard)
 
     def _fetch_clipboard(self):
         if getattr(self, "detected_clipboard", None):
@@ -803,10 +870,12 @@ class MainWindow(ctk.CTk):
         self._worker(lambda: bootstrap(), "repair")
 
     def _poll(self):
+        processed = False
         queue_dirty = False
         try:
             while True:
                 event = self.events.get_nowait()
+                processed = True
                 if isinstance(event, dict):
                     kind = event.get("type")
                     value = event
@@ -834,8 +903,10 @@ class MainWindow(ctk.CTk):
                         self.status.set(msg[:130])
                 elif kind == "fetch":
                     self.channel, self.items, _errors = value
+                    self._analytics_dirty = True
                     self._render()
-                    self._refresh_analytics()
+                    if self.nav.current == "analytics":
+                        self._refresh_analytics()
                     msg = f"Loaded {len(self.items)} video(s)" + (f" ({len(_errors)} warning(s))" if _errors else "")
                     self.status.set(msg)
                     self.toast.show(msg, "success" if self.items else "warning")
@@ -851,8 +922,10 @@ class MainWindow(ctk.CTk):
                         offset += 1
                     self.items.extend(videos)
                     self.channel = sources[-1] if sources else self.channel
+                    self._analytics_dirty = True
                     self._render()
-                    self._refresh_analytics()
+                    if self.nav.current == "analytics":
+                        self._refresh_analytics()
                     msg = f"Imported {len(videos)} video(s) from {len(sources)} URL(s)" + (f" · {len(warnings)} warning(s)" if warnings else "")
                     self.status.set(msg)
                     self.toast.show(msg, "success")
@@ -924,11 +997,24 @@ class MainWindow(ctk.CTk):
             pass
 
         if queue_dirty:
-            self._refresh_queue()
-        self._sync_progress_bar()
+            self._queue_dirty = True
+            self._update_queue_badge()
+            if self.nav.current == "queue":
+                self._refresh_queue()
+        if processed:
+            self._sync_progress_bar()
         self.after(100, self._poll)
 
     # ------------------------------------------------------- Explorer Logic
+    def _schedule_filter(self, _event=None):
+        if self._filter_after:
+            self.after_cancel(self._filter_after)
+        self._filter_after = self.after(110, self._run_debounced_filter)
+
+    def _run_debounced_filter(self):
+        self._filter_after = None
+        self._render()
+
     def _set_duration_filter(self, key: str):
         self._duration_filter = key
         self._render()
@@ -1084,16 +1170,16 @@ class MainWindow(ctk.CTk):
             self.thumb.image = None
             self.inspector_title.configure(text="No video selected")
             self.inspector.configure(text=self.t("video_details"))
+        self._analytics_dirty = True
         self._render()
-        self._refresh_analytics()
         self.toast.show(f"Removed {len(removed)} item(s) — Ctrl+Z to undo", "info")
 
     def _undo_remove(self, _event=None):
         if self.removed_stack:
             restored = self.removed_stack.pop()
             self.items.extend(restored)
+            self._analytics_dirty = True
             self._render()
-            self._refresh_analytics()
             self.status.set("Removed video(s) restored")
             self.toast.show(f"Restored {len(restored)} item(s)", "info")
         return "break"
@@ -1109,6 +1195,10 @@ class MainWindow(ctk.CTk):
         self.preview = item
         self.preview_token += 1
         token = self.preview_token
+        if not self.ui_template["show_inspector"]:
+            views_str = f"{item.views:,}" if item.views is not None else "—"
+            self.status.set(f"{item.title}  ·  {item.channel or '—'}  ·  {views_str} views  ·  {self._duration(item.duration)}")
+            return
         views_str = f"{item.views:,}" if item.views is not None else "—"
         self.inspector_title.configure(text=item.title)
         self.inspector.configure(text=f"Channel:  {item.channel or '—'}\nViews:  {views_str}\nDuration:  {self._duration(item.duration)}\nType:  {item.media_type}")
@@ -1146,7 +1236,9 @@ class MainWindow(ctk.CTk):
         try:
             data = self._fetch_image_bytes(self._thumbnail_candidates(item, prefer_hd=False), timeout=12)
             image = Image.open(io.BytesIO(data))
-            image.thumbnail((280, 162))
+            w = max(210, self.ui_template["inspector_width"] - 28)
+            h = max(120, self.ui_template["thumb_height"] - 4)
+            image.thumbnail((w, h))
             self.events.put(("thumbnail", (item, token, image.copy()), None))
         except Exception:
             pass
@@ -1307,7 +1399,7 @@ class MainWindow(ctk.CTk):
             self._apply_translations()
             self.store.save_settings(self.settings)
             self.status.set("Settings saved")
-            self.toast.show("Settings saved", "success")
+            self.toast.show("Settings applied", "success")
 
         SettingsDialog(
             self,
@@ -1401,6 +1493,7 @@ class MainWindow(ctk.CTk):
         self.nav.set_label("queue", f"{base} ({active_n})" if active_n else base)
 
     def _refresh_queue(self):
+        self._queue_dirty = False
         jobs = sorted(self._jobs_cache.values(), key=lambda j: j.get("created_at") or "", reverse=True)
         active_rows = []
         history_rows = []
@@ -1516,8 +1609,15 @@ class MainWindow(ctk.CTk):
             )
 
     # ----------------------------------------------------------- Analytics View
+    def _open_top_video(self, _event=None):
+        sel = self.top_vid_tree.selection()
+        if sel:
+            url = self._top_ranked_urls.get(sel[0])
+            if url:
+                webbrowser.open(url)
+
     def _refresh_analytics(self):
-        p = self.palette
+        self._analytics_dirty = False
         result = summarize(self.items)
         self.kpi_a_count.set_values(f"{result['count']:,}", f"{len(self.visible):,} matching filter")
         self.kpi_a_views.set_values(f"{result['total_views']:,}", "Total views")
@@ -1527,43 +1627,24 @@ class MainWindow(ctk.CTk):
         avg_d = self._duration(result["average_duration"]) if result["average_duration"] is not None else "—"
         self.kpi_a_time.set_values(self._duration(result["total_watch_seconds"]), f"Avg length: {avg_d}")
 
-        for w in self.kw_scroll.winfo_children():
-            w.destroy()
-        for w in self.top_vid_scroll.winfo_children():
-            w.destroy()
+        self.kw_canvas.set_data(result["top_keywords"], self.palette)
 
-        if not self.items:
-            ctk.CTkLabel(self.kw_scroll, text="Fetch a channel, playlist, or search to view keyword trends.", text_color=p["text_muted"], font=("Segoe UI", 12)).pack(pady=30)
-            ctk.CTkLabel(self.top_vid_scroll, text="Top performing videos will appear here.", text_color=p["text_muted"], font=("Segoe UI", 12)).pack(pady=30)
-            return
-
-        keywords = result["top_keywords"]
-        max_count = keywords[0][1] if keywords else 1
-        for word, count in keywords:
-            row = ctk.CTkFrame(self.kw_scroll, fg_color="transparent")
-            row.pack(fill="x", pady=4, padx=4)
-            ctk.CTkLabel(row, text=word, width=110, anchor="w", text_color=p["text"], font=("Segoe UI", 12, "bold")).pack(side="left")
-            bar = ctk.CTkProgressBar(row, height=9, corner_radius=4, fg_color=p["surface_alt"], progress_color=p["accent"])
-            bar.set(count / max_count)
-            bar.pack(side="left", fill="x", expand=True, padx=8)
-            ctk.CTkLabel(row, text=str(count), width=36, anchor="e", text_color=p["text_muted"], font=("Segoe UI", 11)).pack(side="right")
-
-        ranked = sorted(self.items, key=lambda x: x.views if x.views is not None else -1, reverse=True)[:10]
+        self.top_vid_tree.delete(*self.top_vid_tree.get_children())
+        self._top_ranked_urls.clear()
+        ranked = sorted(self.items, key=lambda x: x.views if x.views is not None else -1, reverse=True)[:15]
         for rank, item in enumerate(ranked, 1):
-            card = ctk.CTkFrame(self.top_vid_scroll, fg_color=p["surface_alt"], corner_radius=8)
-            card.pack(fill="x", pady=3, padx=4)
-            ctk.CTkLabel(card, text=f"#{rank}", width=30, text_color=p["accent"], font=("Segoe UI", 12, "bold")).pack(side="left", padx=(8, 4), pady=6)
-            mid = ctk.CTkFrame(card, fg_color="transparent")
-            mid.pack(side="left", fill="x", expand=True, pady=5)
-            ctk.CTkLabel(mid, text=item.title[:54] + ("…" if len(item.title) > 54 else ""), text_color=p["text"], font=("Segoe UI", 11, "bold"), anchor="w").pack(fill="x")
-            views_str = f"{item.views:,} views" if item.views is not None else "Views n/a"
-            ctk.CTkLabel(mid, text=f"{views_str}  ·  {self._duration(item.duration)}", text_color=p["text_muted"], font=("Segoe UI", 10), anchor="w").pack(fill="x")
-            ctk.CTkButton(card, text="↗", width=30, height=28, fg_color="transparent", hover_color=p["surface_hover"], text_color=p["text_muted"], command=lambda u=item.url: webbrowser.open(u)).pack(side="right", padx=6)
+            iid = f"top_{rank}"
+            tag = "even" if rank % 2 == 0 else "odd"
+            views_str = f"{item.views:,}" if item.views is not None else "—"
+            self.top_vid_tree.insert("", "end", iid=iid, tags=(tag,), values=(f"#{rank}", item.title, views_str, self._duration(item.duration)))
+            self._top_ranked_urls[iid] = item.url
 
     def close(self):
         try:
             if self.fetch_stop:
                 self.fetch_stop.set()
+            if self._filter_after:
+                self.after_cancel(self._filter_after)
             self.toast.dismiss()
             self.download_queue.close()
             self.store.save_settings(self.settings)

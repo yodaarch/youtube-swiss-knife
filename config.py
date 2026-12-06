@@ -12,7 +12,7 @@ LOCALE_DIR = BUNDLE_ROOT / "locales"
 REQUIRED_PACKAGES = {"yt_dlp": "yt-dlp[default,deno]", "customtkinter": "customtkinter", "PIL": "pillow"}
 UPDATE_CHECK_TTL = 24 * 60 * 60
 DEFAULT_SETTINGS = {
-    "theme": "dark", "language": "en", "pro_mode": False,
+    "theme": "obsidian", "ui_template": "standard", "language": "en", "pro_mode": False,
     "default_download_dir": str(ROOT / "downloads"), "default_preset": "1080p MP4",
     "default_export_format": "csv", "include_titles_on_export": True,
     "max_concurrent_downloads": 2, "concurrent_fragments": 4, "retries": 5,

@@ -50,7 +50,8 @@ class DownloadJob:
 
 @dataclass
 class AppSettings:
-    theme: str = "dark"
+    theme: str = "obsidian"
+    ui_template: str = "standard"
     language: str = "en"
     pro_mode: bool = False
     default_download_dir: str = "downloads"

@@ -1,4 +1,4 @@
-"""Clean modal dialogs for Settings, Bookmarks, and AI Summaries."""
+"""Fast modal dialogs for Settings (lazy tabs + themes + templates), Bookmarks, and AI Summaries."""
 from __future__ import annotations
 
 import os
@@ -6,19 +6,20 @@ from pathlib import Path
 from tkinter import filedialog, messagebox
 import customtkinter as ctk
 from ui.components import SegmentedNav
+from ui.theme import FILENAME_TEMPLATE_PRESETS, THEME_PRESETS, UI_TEMPLATES, normalize_theme_key
 
 PRESET_VALUES = ["1080p MP4", "Best Available", "Compact 480p", "Clip to GIF"]
 LEGACY_PRESET_MAP = {"1080p": "1080p MP4", "best": "Best Available", "480p": "Compact 480p", "gif": "Clip to GIF"}
 
 
 class SettingsDialog(ctk.CTkToplevel):
-    """Tabbed Settings dialog with a pinned Save/Cancel footer."""
+    """Tabbed Settings dialog with lazy tab building, instant tkraise switching, Theme Swatches, and Layout Templates."""
 
     def __init__(self, parent, settings, data_dir: Path, palette: dict[str, str], on_save, on_archive_cleared=None):
         super().__init__(parent)
         self.title("Settings — YouTube Swiss Knife")
-        self.geometry("660x600")
-        self.minsize(600, 520)
+        self.geometry("700x630")
+        self.minsize(640, 540)
         self.transient(parent)
         self.grab_set()
         self.configure(fg_color=palette["bg"])
@@ -27,36 +28,42 @@ class SettingsDialog(ctk.CTkToplevel):
         self._data_dir = Path(data_dir)
         self._on_save = on_save
         self._on_archive_cleared = on_archive_cleared
+        self._selected_theme = normalize_theme_key(settings.theme)
+        self._selected_template = (getattr(settings, "ui_template", "standard") or "standard").lower()
+        if self._selected_template not in UI_TEMPLATES:
+            self._selected_template = "standard"
 
         p = palette
-        header = ctk.CTkFrame(self, fg_color=p["surface"], corner_radius=0, border_width=0)
+        header = ctk.CTkFrame(self, fg_color=p["surface"], corner_radius=0)
         header.pack(fill="x")
         ctk.CTkLabel(header, text="Settings", font=("Segoe UI", 17, "bold"), text_color=p["text"]).pack(side="left", padx=20, pady=(14, 10))
         self._nav = SegmentedNav(
             header,
-            [("general", "General"), ("downloads", "Downloads"), ("network", "Network & Auth"), ("ai", "AI Summary")],
+            [("general", "Appearance & General"), ("downloads", "Downloads"), ("network", "Network & Auth"), ("ai", "AI Summary")],
             p,
             self._switch_tab,
         )
         self._nav.pack(side="right", padx=16, pady=(10, 10))
 
-        self._body = ctk.CTkFrame(self, fg_color="transparent")
-        self._body.pack(fill="both", expand=True, padx=16, pady=(12, 8))
-        self._tabs: dict[str, ctk.CTkScrollableFrame] = {}
-        for key in ("general", "downloads", "network", "ai"):
-            frame = ctk.CTkScrollableFrame(self._body, fg_color="transparent")
-            self._tabs[key] = frame
+        self._body = ctk.CTkFrame(self, fg_color=p["bg"])
+        self._body.pack(fill="both", expand=True, padx=14, pady=(10, 6))
+        self._body.grid_rowconfigure(0, weight=1)
+        self._body.grid_columnconfigure(0, weight=1)
 
-        self._build_general(self._tabs["general"])
-        self._build_downloads(self._tabs["downloads"])
-        self._build_network(self._tabs["network"])
-        self._build_ai(self._tabs["ai"])
+        self._tabs: dict[str, ctk.CTkScrollableFrame] = {}
+        self._built: set[str] = set()
+        self._builders = {
+            "general": self._build_general,
+            "downloads": self._build_downloads,
+            "network": self._build_network,
+            "ai": self._build_ai,
+        }
 
         footer = ctk.CTkFrame(self, fg_color=p["surface"], corner_radius=0)
         footer.pack(fill="x", side="bottom")
         ctk.CTkButton(
             footer,
-            text="Save Settings",
+            text="Save & Apply",
             width=130,
             height=34,
             fg_color=p["accent"],
@@ -76,27 +83,30 @@ class SettingsDialog(ctk.CTkToplevel):
             command=self.destroy,
         ).pack(side="right", padx=4, pady=12)
 
+        # Build only the initial tab immediately so Settings opens almost instantly
         self._switch_tab("general")
 
     def _switch_tab(self, key: str):
-        for name, frame in self._tabs.items():
-            if name == key:
-                frame.pack(fill="both", expand=True)
-            else:
-                frame.pack_forget()
+        if key not in self._built:
+            frame = ctk.CTkScrollableFrame(self._body, fg_color=self._palette["bg"])
+            frame.grid(row=0, column=0, sticky="nsew")
+            self._tabs[key] = frame
+            self._builders[key](frame)
+            self._built.add(key)
+        self._tabs[key].tkraise()
 
     def _card(self, parent, title: str):
         p = self._palette
         card = ctk.CTkFrame(parent, fg_color=p["surface"], border_width=1, border_color=p["border"], corner_radius=12)
-        card.pack(fill="x", pady=(0, 12))
-        ctk.CTkLabel(card, text=title, font=("Segoe UI", 12, "bold"), text_color=p["text"], anchor="w").pack(fill="x", padx=14, pady=(12, 6))
+        card.pack(fill="x", pady=(0, 10))
+        ctk.CTkLabel(card, text=title, font=("Segoe UI", 12, "bold"), text_color=p["text"], anchor="w").pack(fill="x", padx=14, pady=(11, 5))
         inner = ctk.CTkFrame(card, fg_color="transparent")
-        inner.pack(fill="x", padx=14, pady=(0, 12))
+        inner.pack(fill="x", padx=14, pady=(0, 11))
         return inner
 
     def _entry(self, parent, label: str, value: str, placeholder: str = "", show: str = ""):
         p = self._palette
-        ctk.CTkLabel(parent, text=label, text_color=p["text_muted"], font=("Segoe UI", 11), anchor="w").pack(fill="x", pady=(6, 2))
+        ctk.CTkLabel(parent, text=label, text_color=p["text_muted"], font=("Segoe UI", 11), anchor="w").pack(fill="x", pady=(5, 2))
         kwargs = {"fg_color": p["surface_alt"], "border_color": p["border"], "text_color": p["text"], "height": 34}
         if placeholder:
             kwargs["placeholder_text"] = placeholder
@@ -108,9 +118,9 @@ class SettingsDialog(ctk.CTkToplevel):
             entry.insert(0, value)
         return entry
 
-    def _option(self, parent, label: str, values: list[str], current: str):
+    def _option(self, parent, label: str, values: list[str], current: str, command=None):
         p = self._palette
-        ctk.CTkLabel(parent, text=label, text_color=p["text_muted"], font=("Segoe UI", 11), anchor="w").pack(fill="x", pady=(6, 2))
+        ctk.CTkLabel(parent, text=label, text_color=p["text_muted"], font=("Segoe UI", 11), anchor="w").pack(fill="x", pady=(5, 2))
         menu = ctk.CTkOptionMenu(
             parent,
             values=values,
@@ -119,28 +129,76 @@ class SettingsDialog(ctk.CTkToplevel):
             button_hover_color=p["secondary_hover"],
             text_color=p["text"],
             height=34,
+            command=command,
         )
         menu.set(current if current in values else values[0])
         menu.pack(anchor="w", pady=(0, 2))
         return menu
 
+    # ------------------------------------------------------ General / Themes
     def _build_general(self, parent):
         p = self._palette
         s = self._settings
 
-        appearance = self._card(parent, "Appearance & Language")
-        row = ctk.CTkFrame(appearance, fg_color="transparent")
-        row.pack(fill="x")
-        col1 = ctk.CTkFrame(row, fg_color="transparent")
-        col1.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        col2 = ctk.CTkFrame(row, fg_color="transparent")
-        col2.pack(side="left", fill="x", expand=True, padx=(8, 0))
-        self.theme_opt = self._option(col1, "Theme", ["dark", "light", "system"], s.theme)
-        self.lang_opt = self._option(col2, "Language", ["en", "fr", "ar"], s.language)
+        # 1. Theme Swatch Cards
+        theme_card = self._card(parent, "Color Theme")
+        grid = ctk.CTkFrame(theme_card, fg_color="transparent")
+        grid.pack(fill="x")
+        for c in range(4):
+            grid.grid_columnconfigure(c, weight=1)
 
-        paths = self._card(parent, "Default Storage & Export")
-        ctk.CTkLabel(paths, text="Default download folder", text_color=p["text_muted"], font=("Segoe UI", 11), anchor="w").pack(fill="x", pady=(2, 2))
-        frow = ctk.CTkFrame(paths, fg_color="transparent")
+        self._theme_btns: dict[str, tuple[ctk.CTkButton, str]] = {}
+        theme_items = [(k, v["label"], v["accent"]) for k, v in THEME_PRESETS.items()] + [("system", "System Auto", p["info"])]
+        for idx, (key, label, dot_color) in enumerate(theme_items):
+            r, c = divmod(idx, 4)
+            selected = key == self._selected_theme
+            btn = ctk.CTkButton(
+                grid,
+                text=f"●  {label}",
+                height=34,
+                corner_radius=8,
+                anchor="w",
+                font=("Segoe UI", 11, "bold"),
+                border_width=2,
+                fg_color=p["surface_hover"] if selected else p["surface_alt"],
+                hover_color=p["surface_hover"],
+                border_color=dot_color if selected else p["border"],
+                text_color=dot_color if selected else p["text"],
+                command=lambda k=key: self._pick_theme(k),
+            )
+            btn.grid(row=r, column=c, sticky="ew", padx=3, pady=3)
+            self._theme_btns[key] = (btn, dot_color)
+
+        # 2. UI Layout Template Cards
+        tpl_card = self._card(parent, "UI Layout Template")
+        trow = ctk.CTkFrame(tpl_card, fg_color="transparent")
+        trow.pack(fill="x")
+        for c in range(3):
+            trow.grid_columnconfigure(c, weight=1)
+        self._tpl_cards: dict[str, ctk.CTkFrame] = {}
+        for idx, (key, info) in enumerate(UI_TEMPLATES.items()):
+            selected = key == self._selected_template
+            box = ctk.CTkFrame(
+                trow,
+                fg_color=p["accent_soft"] if selected else p["surface_alt"],
+                border_color=p["accent"] if selected else p["border"],
+                border_width=2,
+                corner_radius=10,
+                cursor="hand2",
+            )
+            box.grid(row=0, column=idx, sticky="nsew", padx=4, pady=2)
+            lbl = ctk.CTkLabel(box, text=info["label"], font=("Segoe UI", 12, "bold"), text_color=p["text"], anchor="w")
+            lbl.pack(fill="x", padx=10, pady=(9, 2))
+            desc = ctk.CTkLabel(box, text=info["description"], font=("Segoe UI", 10), text_color=p["text_muted"], wraplength=175, justify="left", anchor="w")
+            desc.pack(fill="x", padx=10, pady=(0, 9))
+            for widget in (box, lbl, desc):
+                widget.bind("<Button-1>", lambda _e, k=key: self._pick_template(k))
+            self._tpl_cards[key] = box
+
+        # 3. Language & Storage
+        storage = self._card(parent, "Language, Storage & Export")
+        ctk.CTkLabel(storage, text="Default download folder", text_color=p["text_muted"], font=("Segoe UI", 11), anchor="w").pack(fill="x", pady=(0, 2))
+        frow = ctk.CTkFrame(storage, fg_color="transparent")
         frow.pack(fill="x", pady=(0, 6))
         self.folder_entry = ctk.CTkEntry(frow, fg_color=p["surface_alt"], border_color=p["border"], text_color=p["text"], height=34)
         self.folder_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
@@ -154,24 +212,51 @@ class SettingsDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(frow, text="Browse", width=86, height=34, fg_color=p["secondary"], hover_color=p["secondary_hover"], text_color=p["text"], command=browse_dir).pack(side="right")
 
-        prow = ctk.CTkFrame(paths, fg_color="transparent")
+        prow = ctk.CTkFrame(storage, fg_color="transparent")
         prow.pack(fill="x")
-        p1 = ctk.CTkFrame(prow, fg_color="transparent")
-        p1.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        p2 = ctk.CTkFrame(prow, fg_color="transparent")
-        p2.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        c1 = ctk.CTkFrame(prow, fg_color="transparent")
+        c1.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        c2 = ctk.CTkFrame(prow, fg_color="transparent")
+        c2.pack(side="left", fill="x", expand=True, padx=6)
+        c3 = ctk.CTkFrame(prow, fg_color="transparent")
+        c3.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.lang_opt = self._option(c1, "Language", ["en", "fr", "ar"], s.language)
         cur_preset = LEGACY_PRESET_MAP.get(s.default_preset, s.default_preset)
-        self.preset_opt = self._option(p1, "Default download preset", PRESET_VALUES, cur_preset)
-        self.export_opt = self._option(p2, "Default export format", ["csv", "json", "txt", "md"], s.default_export_format)
-        self.include_titles_var = ctk.BooleanVar(value=s.include_titles_on_export)
-        ctk.CTkCheckBox(paths, text="Include titles in .txt exports", variable=self.include_titles_var, fg_color=p["accent"], hover_color=p["accent_hover"]).pack(anchor="w", pady=(8, 0))
+        self.preset_opt = self._option(c2, "Default preset", PRESET_VALUES, cur_preset)
+        self.export_opt = self._option(c3, "Export format", ["csv", "json", "txt", "md"], s.default_export_format)
 
-        behavior = self._card(parent, "Desktop Behavior")
+        self.include_titles_var = ctk.BooleanVar(value=s.include_titles_on_export)
         self.clipboard_var = ctk.BooleanVar(value=s.clipboard_watcher)
         self.notify_var = ctk.BooleanVar(value=s.notify_on_complete)
-        ctk.CTkCheckBox(behavior, text="Detect video/channel links copied to clipboard", variable=self.clipboard_var, fg_color=p["accent"], hover_color=p["accent_hover"]).pack(anchor="w", pady=(2, 6))
-        ctk.CTkCheckBox(behavior, text="Play chime when a download completes", variable=self.notify_var, fg_color=p["accent"], hover_color=p["accent_hover"]).pack(anchor="w", pady=(0, 2))
+        ctk.CTkCheckBox(storage, text="Include titles in .txt exports", variable=self.include_titles_var, fg_color=p["accent"], hover_color=p["accent_hover"]).pack(anchor="w", pady=(8, 3))
+        ctk.CTkCheckBox(storage, text="Detect video/channel links copied to clipboard", variable=self.clipboard_var, fg_color=p["accent"], hover_color=p["accent_hover"]).pack(anchor="w", pady=3)
+        ctk.CTkCheckBox(storage, text="Play chime when a download completes", variable=self.notify_var, fg_color=p["accent"], hover_color=p["accent_hover"]).pack(anchor="w", pady=(3, 0))
 
+    def _pick_theme(self, key: str):
+        if key == self._selected_theme:
+            return
+        prev = self._selected_theme
+        self._selected_theme = key
+        p = self._palette
+        if prev in self._theme_btns:
+            btn, _ = self._theme_btns[prev]
+            btn.configure(fg_color=p["surface_alt"], border_color=p["border"], text_color=p["text"])
+        if key in self._theme_btns:
+            btn, accent = self._theme_btns[key]
+            btn.configure(fg_color=p["surface_hover"], border_color=accent, text_color=accent)
+
+    def _pick_template(self, key: str):
+        if key == self._selected_template:
+            return
+        prev = self._selected_template
+        self._selected_template = key
+        p = self._palette
+        if prev in self._tpl_cards:
+            self._tpl_cards[prev].configure(border_color=p["border"], fg_color=p["surface_alt"])
+        if key in self._tpl_cards:
+            self._tpl_cards[key].configure(border_color=p["accent"], fg_color=p["accent_soft"])
+
+    # ------------------------------------------------------------ Downloads
     def _build_downloads(self, parent):
         p = self._palette
         s = self._settings
@@ -211,22 +296,25 @@ class SettingsDialog(ctk.CTkToplevel):
         self.sponsor_opt = self._option(sb, "SponsorBlock mode", ["off", "mark", "remove"], s.sponsorblock_mode)
         self.sponsor_cats_entry = self._entry(sb, "Categories (comma separated)", ", ".join(s.sponsorblock_categories or ["sponsor"]))
 
-        naming = self._card(parent, "Filename Template & Duplicate Archive")
-        self.template_entry = self._entry(naming, "Filename template", s.filename_template)
-        self._preview_lbl = ctk.CTkLabel(
-            naming,
-            text="Preview: " + s.filename_template.replace("%(title)s", "Video Title").replace("%(id)s", "abc123").replace("%(ext)s", "mp4"),
-            text_color=p["text_muted"],
-            font=("Segoe UI", 11),
-            anchor="w",
-        )
+        naming = self._card(parent, "Filename Templates & Duplicate Archive")
+        preset_labels = [lbl for lbl, _ in FILENAME_TEMPLATE_PRESETS]
+        preset_map = dict(FILENAME_TEMPLATE_PRESETS)
+
+        def apply_fn_preset(choice: str):
+            tpl = preset_map.get(choice)
+            if tpl:
+                self.template_entry.delete(0, "end")
+                self.template_entry.insert(0, tpl)
+                self._update_filename_preview()
+
+        matched_label = next((lbl for lbl, tpl in FILENAME_TEMPLATE_PRESETS if tpl == s.filename_template), preset_labels[0])
+        self._option(naming, "Filename template preset", preset_labels, matched_label, command=apply_fn_preset)
+        self.template_entry = self._entry(naming, "Custom filename template", s.filename_template)
+        self._preview_lbl = ctk.CTkLabel(naming, text="", text_color=p["text_muted"], font=("Segoe UI", 11), anchor="w")
         self._preview_lbl.pack(fill="x", pady=(2, 8))
-        self.template_entry.bind(
-            "<KeyRelease>",
-            lambda _e: self._preview_lbl.configure(
-                text="Preview: " + self.template_entry.get().replace("%(title)s", "Video Title").replace("%(id)s", "abc123").replace("%(ext)s", "mp4")
-            ),
-        )
+        self._update_filename_preview()
+        self.template_entry.bind("<KeyRelease>", lambda _e: self._update_filename_preview())
+
         self.archive_var = ctk.BooleanVar(value=s.use_download_archive)
         ctk.CTkCheckBox(naming, text="Skip videos already recorded in download archive", variable=self.archive_var, fg_color=p["accent"], hover_color=p["accent_hover"]).pack(anchor="w", pady=(0, 8))
         arow = ctk.CTkFrame(naming, fg_color="transparent")
@@ -247,18 +335,25 @@ class SettingsDialog(ctk.CTkToplevel):
         ctk.CTkButton(arow, text="Open Archive", width=120, height=30, fg_color=p["secondary"], hover_color=p["secondary_hover"], text_color=p["text"], command=open_archive).pack(side="left", padx=(0, 8))
         ctk.CTkButton(arow, text="Reset Archive", width=120, height=30, fg_color=p["danger"], hover_color=p["danger_hover"], text_color="#ffffff", command=reset_archive).pack(side="left")
 
+    def _update_filename_preview(self):
+        raw = self.template_entry.get()
+        rendered = (
+            raw.replace("%(title)s", "Video Title")
+            .replace("%(id)s", "dQw4w9WgXcQ")
+            .replace("%(ext)s", "mp4")
+            .replace("%(channel)s", "Channel")
+            .replace("%(upload_date)s", "20261206")
+            .replace("%(playlist_index)02d", "01")
+        )
+        self._preview_lbl.configure(text=f"Preview: {rendered}")
+
+    # ------------------------------------------------------------ Network
     def _build_network(self, parent):
         p = self._palette
         s = self._settings
 
         cookies = self._card(parent, "Authentication Cookies")
-        ctk.CTkLabel(
-            cookies,
-            text="Required only for private, age-restricted, or members-only videos.",
-            text_color=p["text_muted"],
-            font=("Segoe UI", 11),
-            anchor="w",
-        ).pack(fill="x", pady=(0, 4))
+        ctk.CTkLabel(cookies, text="Required only for private, age-restricted, or members-only videos.", text_color=p["text_muted"], font=("Segoe UI", 11), anchor="w").pack(fill="x", pady=(0, 4))
         self.cookie_opt = self._option(cookies, "Cookie source", ["none", "chrome", "firefox", "edge", "brave", "file"], s.cookie_source)
         ctk.CTkLabel(cookies, text="cookies.txt file (used when source is 'file')", text_color=p["text_muted"], font=("Segoe UI", 11), anchor="w").pack(fill="x", pady=(8, 2))
         crow = ctk.CTkFrame(cookies, fg_color="transparent")
@@ -278,18 +373,13 @@ class SettingsDialog(ctk.CTkToplevel):
         net = self._card(parent, "Proxy")
         self.proxy_entry = self._entry(net, "HTTP / SOCKS proxy URL (optional)", s.proxy_url, placeholder="e.g. socks5://127.0.0.1:1080")
 
+    # -------------------------------------------------------------- AI Tab
     def _build_ai(self, parent):
         p = self._palette
         s = self._settings
 
         provider_card = self._card(parent, "Transcript Summarization Provider")
-        ctk.CTkLabel(
-            provider_card,
-            text="Transcripts are sent only when you click AI Summary. Ollama keeps everything local.",
-            text_color=p["text_muted"],
-            font=("Segoe UI", 11),
-            anchor="w",
-        ).pack(fill="x", pady=(0, 4))
+        ctk.CTkLabel(provider_card, text="Transcripts are sent only when you click AI Summary. Ollama keeps everything local.", text_color=p["text_muted"], font=("Segoe UI", 11), anchor="w").pack(fill="x", pady=(0, 4))
         self.ai_provider_opt = self._option(provider_card, "Active provider", ["none", "gemini", "ollama"], s.ai_provider)
 
         gem = self._card(parent, "Gemini (Cloud)")
@@ -300,45 +390,53 @@ class SettingsDialog(ctk.CTkToplevel):
         self.ollama_url_entry = self._entry(oll, "Ollama server URL", s.ollama_url, placeholder="http://localhost:11434")
         self.ollama_model_entry = self._entry(oll, "Ollama model", s.ollama_model, placeholder="llama3.2")
 
+    # --------------------------------------------------------------- Save
     def _save(self):
-        try:
-            retry_count = max(0, int(self.retries_entry.get()))
-            fragment_count = max(1, min(16, int(self.fragments_entry.get())))
-        except ValueError:
-            messagebox.showerror("Invalid setting", "Retry and fragment counts must be whole numbers.")
-            return
-
         s = self._settings
-        s.default_download_dir = self.folder_entry.get().strip() or s.default_download_dir
-        s.theme = self.theme_opt.get()
-        s.language = self.lang_opt.get()
-        s.default_preset = self.preset_opt.get()
-        s.default_export_format = self.export_opt.get()
-        s.include_titles_on_export = bool(self.include_titles_var.get())
-        s.clipboard_watcher = bool(self.clipboard_var.get())
-        s.notify_on_complete = bool(self.notify_var.get())
-        s.max_concurrent_downloads = int(self.workers_opt.get())
-        s.retries = retry_count
-        s.concurrent_fragments = fragment_count
-        s.use_download_archive = bool(self.archive_var.get())
-        s.sponsorblock_mode = self.sponsor_opt.get()
-        s.sponsorblock_categories = [v.strip() for v in self.sponsor_cats_entry.get().split(",") if v.strip()]
-        s.embed_chapters = bool(self.chapters_var.get())
-        s.split_chapters = bool(self.split_var.get())
-        s.embed_metadata = bool(self.metadata_var.get())
-        s.embed_thumbnail = bool(self.thumbnail_var.get())
-        s.embed_subtitles = bool(self.subtitles_var.get())
-        s.preferred_audio_lang = self.audio_opt.get()
-        s.preferred_sub_langs = [v.strip() for v in self.sub_langs_entry.get().split(",") if v.strip()]
-        s.filename_template = self.template_entry.get().strip() or s.filename_template
-        s.cookie_source = self.cookie_opt.get()
-        s.cookie_file_path = self.cookie_entry.get().strip()
-        s.proxy_url = self.proxy_entry.get().strip()
-        s.ai_provider = self.ai_provider_opt.get()
-        s.gemini_api_key = self.gemini_key_entry.get().strip()
-        s.gemini_model = self.gemini_model_entry.get().strip() or "gemini-3.8-flash"
-        s.ollama_url = self.ollama_url_entry.get().strip() or "http://localhost:11434"
-        s.ollama_model = self.ollama_model_entry.get().strip() or "llama3.2"
+        if "downloads" in self._built:
+            try:
+                retry_count = max(0, int(self.retries_entry.get()))
+                fragment_count = max(1, min(16, int(self.fragments_entry.get())))
+            except ValueError:
+                messagebox.showerror("Invalid setting", "Retry and fragment counts must be whole numbers.")
+                return
+            s.max_concurrent_downloads = int(self.workers_opt.get())
+            s.retries = retry_count
+            s.concurrent_fragments = fragment_count
+            s.use_download_archive = bool(self.archive_var.get())
+            s.sponsorblock_mode = self.sponsor_opt.get()
+            s.sponsorblock_categories = [v.strip() for v in self.sponsor_cats_entry.get().split(",") if v.strip()]
+            s.embed_chapters = bool(self.chapters_var.get())
+            s.split_chapters = bool(self.split_var.get())
+            s.embed_metadata = bool(self.metadata_var.get())
+            s.embed_thumbnail = bool(self.thumbnail_var.get())
+            s.embed_subtitles = bool(self.subtitles_var.get())
+            s.preferred_audio_lang = self.audio_opt.get()
+            s.preferred_sub_langs = [v.strip() for v in self.sub_langs_entry.get().split(",") if v.strip()]
+            s.filename_template = self.template_entry.get().strip() or s.filename_template
+
+        if "general" in self._built:
+            s.theme = self._selected_theme
+            s.ui_template = self._selected_template
+            s.default_download_dir = self.folder_entry.get().strip() or s.default_download_dir
+            s.language = self.lang_opt.get()
+            s.default_preset = self.preset_opt.get()
+            s.default_export_format = self.export_opt.get()
+            s.include_titles_on_export = bool(self.include_titles_var.get())
+            s.clipboard_watcher = bool(self.clipboard_var.get())
+            s.notify_on_complete = bool(self.notify_var.get())
+
+        if "network" in self._built:
+            s.cookie_source = self.cookie_opt.get()
+            s.cookie_file_path = self.cookie_entry.get().strip()
+            s.proxy_url = self.proxy_entry.get().strip()
+
+        if "ai" in self._built:
+            s.ai_provider = self.ai_provider_opt.get()
+            s.gemini_api_key = self.gemini_key_entry.get().strip()
+            s.gemini_model = self.gemini_model_entry.get().strip() or "gemini-3.8-flash"
+            s.ollama_url = self.ollama_url_entry.get().strip() or "http://localhost:11434"
+            s.ollama_model = self.ollama_model_entry.get().strip() or "llama3.2"
 
         self._on_save()
         self.destroy()
