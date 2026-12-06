@@ -1,28 +1,24 @@
-# YouTube Swiss Knife
+# YouTube Swiss Knife v2 (Tauri · Rust + TypeScript)
 
-Windows desktop utility for fetching video lists, organizing downloads, and exporting metadata, subtitles, and comments.
+Fast, GPU-accelerated Windows desktop utility built with **Tauri v2 (Rust + TypeScript + Edge WebView2)** for fetching video lists, inspecting streams, organizing concurrent downloads, exporting metadata/subtitles/comments, analyzing channels, and generating AI summaries.
 
-## Run
+## Highlights
 
-Run `YouTube Swiss Knife.exe` from the latest `dist/package-*/YouTube Swiss Knife` folder after building. The distributed app includes its Python runtime and libraries, so Python is not needed on the destination PC. Its user data and optional tools are stored beside the executable. Packaged builds do not install or upgrade Python packages at launch; use a newly built app version to update them.
+- **60/120fps GPU-Accelerated UI:** Zero Tkinter stutter — instant CSS-variable theme & layout switching, smooth micro-animations, and integrated **Explorer · Queue & History · Analytics · Settings** views.
+- **8 Color Themes & 3 UI Layout Templates:** *Obsidian Red*, *Midnight Blue*, *Emerald Dark*, *Violet Studio*, *Amber Carbon*, *Daylight Red*, *Nordic Frost*, *System Auto*, plus *Standard Studio*, *Compact / Dense*, and *Focus / Wide Table*.
+- **Video + Audio-Only Presets & Stream Inspector:** `Best Available (4K)`, `1080p MP4`, `720p MP4`, `Compact 480p`, `MP3 320k`, `M4A (AAC)`, `Opus`, `FLAC (Lossless)`, `Clip to GIF`, plus right-click **Pick Exact Format** to inspect codecs, FPS, bitrates, and exact file sizes.
+- **Self-Updating `yt-dlp` Engine:** Uses standalone `yt-dlp` (with one-click **Verify / Update**), full SponsorBlock, chapters, metadata, cover art, embedded subtitles, download archive, bandwidth rate limit, cookies, and proxy support.
+- **AI Summaries (Gemini / Ollama):** Choose summary style (*Executive Bullets*, *Study Notes*, *Action Items*, *French*, *Arabic*) with one-click Copy and Save `.md`.
 
-## Download and export
+## Development
 
-Paste a YouTube URL, a supported yt-dlp site URL, or search words, then choose Fetch. Use the content selector for channel videos, Shorts, or live streams. Select rows for downloads or batch transcript exports. Import URLs from a UTF-8 `.txt` file with one URL per line; blank lines and lines beginning with `#` are ignored. Comment export is capped at 1,000 comments per video.
-
-The fetch and export paths use yt-dlp. Site support and available metadata depend on the site and whether it permits access. Private, age-restricted, or member-only videos may require cookies configured in Settings.
-
-## Optional AI summary
-
-Choose Gemini or Ollama in Settings, then select a video and click **AI Summary**. Gemini requires a user-provided API key. Ollama requires a running local server and an installed model. The app only fetches a transcript and sends it to the selected provider after the user clicks the summary action. With Ollama, the transcript stays on the local machine.
-
-## Build a Windows executable
-
-Install PyInstaller only when creating a build, then run:
+Prerequisites on Windows:
+- Node.js 20+
+- Rust (`rustup`) + Visual Studio C++ Build Tools (MSVC + Windows SDK)
+- `yt-dlp` and `ffmpeg` (auto-detected from `PATH` or installed via **Verify / Update**)
 
 ```powershell
-python -m pip install pyinstaller
-python scripts/build_exe.py
+npm install
+npm run tauri dev      # Run in development mode
+npm run tauri build    # Build native Windows executable & NSIS installer
 ```
-
-The self-contained app folder is created under `dist/package-*/YouTube Swiss Knife`. Copy the entire folder when moving the app; keep its `_internal` folder with the executable. The helper does not install packages itself. Building requires Python and the packages listed in `requirements.txt` on the build PC.
