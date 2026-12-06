@@ -1777,6 +1777,10 @@ async function init() {
     setStatus(e.payload.message);
   });
 
+  await listen<{ message: string }>("tool-progress", (e) => {
+    setStatus(e.payload.message);
+  });
+
   await listen<DownloadJob>("queue-update", (e) => {
     const job = e.payload;
     const prev = state.jobs.get(job.jobId)?.status;
@@ -1810,7 +1814,12 @@ async function init() {
     applyTranslations();
     renderTools();
     renderQueue();
-    setStatus(tools.ytdlpReady ? "Ready — native Rust + WebView2 engine" : "yt-dlp missing — click Verify / Update");
+    if (!tools.ytdlpReady || !tools.ffmpegReady) {
+      setStatus("Missing media tools — click Verify / Update to install yt-dlp & ffmpeg automatically");
+      showToast("Click Verify / Update to auto-install yt-dlp & ffmpeg", "warning");
+    } else {
+      setStatus("Ready — native Rust + WebView2 engine");
+    }
   } catch (err) {
     setStatus(`Startup note: ${err}`);
   }

@@ -1,6 +1,9 @@
 use crate::models::ToolStatus;
 use std::env;
+use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Emitter};
 use tokio::process::Command;
 
 #[cfg(windows)]
@@ -56,7 +59,7 @@ pub fn find_ffmpeg_dir(bin_dir: &Path) -> Option<PathBuf> {
             }
         }
     }
-    // Check existing yt_swiss_knife/bin fallback on user's machine
+    // Check existing yt_swiss_knife/bin fallback on local machine if present
     if let Some(user_dirs) = directories::UserDirs::new() {
         let legacy = user_dirs
             .home_dir()
@@ -125,11 +128,13 @@ pub async fn check_tools(bin_dir: &Path) -> ToolStatus {
 }
 
 pub async fn download_standalone_ytdlp(bin_dir: &Path) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(bin_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(bin_dir).map_err(|e| e.to_string())?;
     let url = if cfg!(windows) {
         "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+    } else if cfg!(target_os = "macos") {
+        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
     } else {
-        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
+        "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
     };
     let client = reqwest::Client::builder()
         .user_agent("YouTube-Swiss-Knife/2.0")
@@ -148,34 +153,159 @@ pub async fn download_standalone_ytdlp(bin_dir: &Path) -> Result<PathBuf, String
 
     let target = bin_dir.join(if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" });
     let tmp = bin_dir.join("yt-dlp.tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+    }
+    fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
     Ok(target)
 }
 
-pub async fn update_or_install_ytdlp(bin_dir: &Path) -> Result<String, String> {
+pub async fn ensure_ffmpeg_windows(app: &AppHandle, bin_dir: &Path) -> Result<bool, String> {
+    if find_ffmpeg_dir(bin_dir).is_some() {
+        return Ok(false);
+    }
+    if !cfg!(windows) {
+        return Err(
+            "ffmpeg/ffprobe not found in PATH. Install with your package manager (e.g. sudo apt install ffmpeg)."
+                .to_string(),
+        );
+    }
+
+    fs::create_dir_all(bin_dir).map_err(|e| e.to_string())?;
+    let url = "https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip";
+    let _ = app.emit(
+        "tool-progress",
+        serde_json::json!({ "message": "Downloading ffmpeg & ffprobe for Windows…" }),
+    );
+
+    let client = reqwest::Client::builder()
+        .user_agent("YouTube-Swiss-Knife/2.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to download ffmpeg: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Failed to download ffmpeg: {e}"))?;
+
+    let total = resp.content_length().unwrap_or(0);
+    let tmp_zip = std::env::temp_dir().join(format!("ytswk-ffmpeg-{}.zip", uuid::Uuid::new_v4()));
+    let mut out_file = fs::File::create(&tmp_zip).map_err(|e| e.to_string())?;
+    let mut received: u64 = 0;
+    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        out_file.write_all(&chunk).map_err(|e| e.to_string())?;
+        received += chunk.len() as u64;
+        if last_emit.elapsed().as_millis() >= 250 {
+            last_emit = std::time::Instant::now();
+            let mb = received as f64 / 1_048_576.0;
+            let msg = if total > 0 {
+                format!(
+                    "Downloading ffmpeg ({mb:.1} MB / {:.1} MB)…",
+                    total as f64 / 1_048_576.0
+                )
+            } else {
+                format!("Downloading ffmpeg ({mb:.1} MB)…")
+            };
+            let _ = app.emit("tool-progress", serde_json::json!({ "message": msg }));
+        }
+    }
+    drop(out_file);
+
+    let _ = app.emit(
+        "tool-progress",
+        serde_json::json!({ "message": "Extracting ffmpeg.exe & ffprobe.exe…" }),
+    );
+
+    let bin_owned = bin_dir.to_path_buf();
+    let zip_path = tmp_zip.clone();
+    let extract_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let file = fs::File::open(&zip_path).map_err(|e| e.to_string())?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        for target_name in ["ffmpeg.exe", "ffprobe.exe"] {
+            let suffix = format!("/bin/{target_name}");
+            let mut found = false;
+            for i in 0..archive.len() {
+                let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+                if entry.name().to_lowercase().ends_with(&suffix) {
+                    let tmp_bin = bin_owned.join(format!("{target_name}.tmp"));
+                    let mut dst = fs::File::create(&tmp_bin).map_err(|e| e.to_string())?;
+                    let mut buf = [0u8; 64 * 1024];
+                    loop {
+                        let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
+                        if n == 0 {
+                            break;
+                        }
+                        dst.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                    }
+                    drop(dst);
+                    fs::rename(&tmp_bin, bin_owned.join(target_name)).map_err(|e| e.to_string())?;
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Err(format!("{target_name} was missing from the ffmpeg archive."));
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let _ = fs::remove_file(&tmp_zip);
+    extract_res?;
+    Ok(true)
+}
+
+pub async fn update_or_install_tools(app: &AppHandle, bin_dir: &Path) -> Result<String, String> {
+    let mut notes = Vec::new();
     let exe_name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
     let local = bin_dir.join(exe_name);
+
+    let _ = app.emit(
+        "tool-progress",
+        serde_json::json!({ "message": "Checking / updating yt-dlp…" }),
+    );
     if valid_file(&local) {
         let mut cmd = Command::new(&local);
         cmd.arg("-U");
         configure_hidden_cmd(&mut cmd);
-        let out = cmd.output().await.map_err(|e| e.to_string())?;
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .trim()
-        .to_string();
-        if out.status.success() {
-            return Ok(if text.is_empty() {
-                "yt-dlp is up to date.".to_string()
-            } else {
-                text.lines().last().unwrap_or("yt-dlp updated.").to_string()
-            });
+        match cmd.output().await {
+            Ok(out) if out.status.success() => {
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let line = text
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("yt-dlp is up to date.");
+                notes.push(line.trim().to_string());
+            }
+            _ => {
+                download_standalone_ytdlp(bin_dir).await?;
+                notes.push("Installed latest standalone yt-dlp.".to_string());
+            }
         }
+    } else {
+        download_standalone_ytdlp(bin_dir).await?;
+        notes.push("Installed latest standalone yt-dlp.".to_string());
     }
-    download_standalone_ytdlp(bin_dir).await?;
-    Ok("Installed latest standalone yt-dlp binary.".to_string())
+
+    match ensure_ffmpeg_windows(app, bin_dir).await {
+        Ok(true) => notes.push("Installed ffmpeg & ffprobe.".to_string()),
+        Ok(false) => notes.push("ffmpeg verified.".to_string()),
+        Err(err) => notes.push(err),
+    }
+
+    Ok(notes.join(" "))
 }

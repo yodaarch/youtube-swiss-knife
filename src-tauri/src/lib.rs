@@ -59,8 +59,11 @@ async fn check_tools_status(state: State<'_, AppState>) -> Result<ToolStatus, St
 }
 
 #[tauri::command]
-async fn repair_tools(state: State<'_, AppState>) -> Result<(String, ToolStatus), String> {
-    let msg = tools::update_or_install_ytdlp(&state.storage.bin_dir).await?;
+async fn repair_tools(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(String, ToolStatus), String> {
+    let msg = tools::update_or_install_tools(&app, &state.storage.bin_dir).await?;
     let status = tools::check_tools(&state.storage.bin_dir).await;
     Ok((msg, status))
 }
@@ -326,6 +329,27 @@ async fn open_path(path: String, reveal: bool) -> Result<(), String> {
         };
         let mut cmd = std::process::Command::new("explorer.exe");
         cmd.arg(open_target);
+        let _ = cmd.spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let open_target = if reveal && target.is_file() {
+            target.parent().map(|p| p.to_path_buf()).unwrap_or(target)
+        } else if target.is_file() || target.is_dir() {
+            target
+        } else {
+            target.parent().map(|p| p.to_path_buf()).unwrap_or(target)
+        };
+        let _ = std::process::Command::new("xdg-open").arg(open_target).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if reveal && target.is_file() {
+            cmd.arg("-R").arg(&target);
+        } else {
+            cmd.arg(&target);
+        }
         let _ = cmd.spawn();
     }
     Ok(())

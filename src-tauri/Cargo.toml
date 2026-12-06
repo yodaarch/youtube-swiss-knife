@@ -25,6 +25,7 @@ chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 url = "2"
 directories = "5"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 3
