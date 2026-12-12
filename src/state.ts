@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { ProgressBarStatus, getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AiCatalogPreflight,
   AiPreflight,
@@ -13,11 +14,16 @@ import type {
   ChannelInfo,
   DownloadJob,
   FormatInfo,
+  PathStat,
   ToolStatus,
+  TranscriptIndexEntry,
+  TranscriptIndexProgress,
+  TranscriptSearchResponse,
   VideoItem,
 } from "./types";
 
-export type ViewKey = "search" | "explorer" | "queue" | "analytics" | "settings";
+export type ViewKey = "search" | "transcripts" | "explorer" | "library" | "queue" | "analytics" | "settings";
+export const ALL_VIEWS: ViewKey[] = ["search", "transcripts", "explorer", "library", "queue", "analytics", "settings"];
 export type DurationFilter = "all" | "short" | "medium" | "long";
 export type SearchDurationFilter = "any" | "short" | "medium" | "long" | "hour";
 export type SearchSource = "youtube" | "loaded" | "bookmarks";
@@ -84,6 +90,23 @@ export interface AppState {
   gemKeyVisible: boolean;
   formatItem: VideoItem | null;
   formats: FormatInfo[];
+
+  // Library view
+  libraryFilter: string;
+  libraryType: "all" | "video" | "audio" | "clip";
+  librarySort: "newest" | "oldest" | "title" | "size";
+  libraryLayout: "grid" | "list";
+  libraryStats: Map<string, PathStat>;
+
+  // Transcript search view
+  txQuery: string;
+  txResult: TranscriptSearchResponse | null;
+  txIndex: TranscriptIndexEntry[];
+  txProgress: TranscriptIndexProgress | null;
+  txSearching: boolean;
+  txShowManager: boolean;
+
+  miniMode: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -127,6 +150,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   aiDailyTokenLimit: 150000,
   ollamaUrl: "http://localhost:11434",
   ollamaModel: "llama3.2",
+  onboardingDone: false,
+  windowEffect: "none",
 };
 
 export const state: AppState = {
@@ -195,6 +220,21 @@ export const state: AppState = {
   gemKeyVisible: false,
   formatItem: null,
   formats: [],
+
+  libraryFilter: "",
+  libraryType: "all",
+  librarySort: "newest",
+  libraryLayout: "grid",
+  libraryStats: new Map(),
+
+  txQuery: "",
+  txResult: null,
+  txIndex: [],
+  txProgress: null,
+  txSearching: false,
+  txShowManager: false,
+
+  miniMode: false,
 };
 
 export const ACTIVE_STATUSES = new Set(["queued", "downloading", "processing"]);
@@ -217,6 +257,14 @@ export const appBus: {
   applyTranslations: () => void;
   saveBatchSubs: (items: VideoItem[], fmt: "txt" | "srt") => Promise<void>;
   exportItems: (items: VideoItem[], label?: string) => Promise<void>;
+  indexTranscripts: (items: VideoItem[], force?: boolean) => Promise<void>;
+  openTranscriptSearch: (query?: string) => void;
+  renderLibrary: () => void;
+  renderTranscripts: () => void;
+  renderMini: () => void;
+  toggleMiniMode: () => Promise<void>;
+  openPalette: () => void;
+  openOnboarding: () => void;
 } = {
   switchView: () => {},
   openAiSettings: () => {},
@@ -235,6 +283,14 @@ export const appBus: {
   applyTranslations: () => {},
   saveBatchSubs: async () => {},
   exportItems: async () => {},
+  indexTranscripts: async () => {},
+  openTranscriptSearch: () => {},
+  renderLibrary: () => {},
+  renderTranscripts: () => {},
+  renderMini: () => {},
+  toggleMiniMode: async () => {},
+  openPalette: () => {},
+  openOnboarding: () => {},
 };
 
 export const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -324,16 +380,57 @@ export function syncGlobalProgress() {
   if (state.busyCount > 0 || state.fetching) {
     bar.classList.add("indeterminate");
     fill.style.width = "";
+    syncTaskbarProgress("busy", 0);
     return;
   }
   bar.classList.remove("indeterminate");
   const active = [...state.jobs.values()].filter((j) => j.status === "downloading" || j.status === "processing");
+  const queued = [...state.jobs.values()].some((j) => j.status === "queued");
   if (active.length > 0) {
     const avg = active.reduce((acc, j) => acc + (j.progress || 0), 0) / active.length;
     fill.style.width = `${Math.min(100, Math.max(2, avg))}%`;
+    syncTaskbarProgress("progress", avg);
+  } else if (!queued && state.txProgress && state.txProgress.total > 0) {
+    const pct = (state.txProgress.done / state.txProgress.total) * 100;
+    fill.style.width = `${Math.min(100, Math.max(2, pct))}%`;
+    syncTaskbarProgress("progress", pct);
   } else {
     fill.style.width = "0%";
+    syncTaskbarProgress(queued ? "busy" : "idle", 0);
   }
+}
+
+// Windows taskbar progress + window title (only pushes changes to avoid IPC spam)
+let lastTaskbarKey = "";
+const BASE_TITLE = "YouTube Swiss Knife";
+function syncTaskbarProgress(mode: "idle" | "busy" | "progress", pct: number) {
+  const rounded = Math.round(Math.min(100, Math.max(0, pct)));
+  const key = mode === "progress" ? `p${rounded}` : mode;
+  if (key === lastTaskbarKey) return;
+  lastTaskbarKey = key;
+  try {
+    const win = getCurrentWindow();
+    if (mode === "progress") {
+      void win.setProgressBar({ status: ProgressBarStatus.Normal, progress: Math.max(1, rounded) }).catch(() => {});
+      void win.setTitle(`${rounded}% · ${BASE_TITLE}`).catch(() => {});
+    } else if (mode === "busy") {
+      void win.setProgressBar({ status: ProgressBarStatus.Indeterminate }).catch(() => {});
+      void win.setTitle(BASE_TITLE).catch(() => {});
+    } else {
+      void win.setProgressBar({ status: ProgressBarStatus.None }).catch(() => {});
+      void win.setTitle(BASE_TITLE).catch(() => {});
+    }
+  } catch {
+    // not running inside Tauri (e.g. vite preview)
+  }
+}
+
+export function ytThumb(videoId: string, quality: "mq" | "hq" = "mq"): string {
+  return videoId && videoId.length === 11 ? `https://i.ytimg.com/vi/${videoId}/${quality}default.jpg` : "";
+}
+
+export function fmtClock(sec: number): string {
+  return fmtDuration(Math.floor(sec));
 }
 
 export function isAiConfigured(): boolean {
@@ -373,19 +470,43 @@ export function updateSaveSettingsButton() {
   btn.textContent = state.settingsDirty ? "Save Settings *" : "Save Settings";
 }
 
+let settingsDirtyVersion = 0;
+let settingsSyncInFlight: Promise<void> | null = null;
+
 export function markSettingsDirty() {
+  settingsDirtyVersion += 1;
   state.settingsDirty = true;
   updateSaveSettingsButton();
 }
 
 export async function ensureSettingsSynced() {
   if (!state.settingsDirty) return;
+  if (settingsSyncInFlight) {
+    await settingsSyncInFlight;
+    if (!state.settingsDirty) return;
+  }
+  const run = (async () => {
+    while (state.settingsDirty) {
+      const ver = settingsDirtyVersion;
+      try {
+        await invoke("save_settings", { settings: state.settings });
+        if (ver === settingsDirtyVersion) {
+          state.settingsDirty = false;
+          updateSaveSettingsButton();
+        }
+      } catch {
+        // non-fatal
+        break;
+      }
+    }
+  })();
+  settingsSyncInFlight = run;
   try {
-    await invoke("save_settings", { settings: state.settings });
-    state.settingsDirty = false;
-    updateSaveSettingsButton();
-  } catch {
-    // non-fatal
+    await run;
+  } finally {
+    if (settingsSyncInFlight === run) {
+      settingsSyncInFlight = null;
+    }
   }
 }
 

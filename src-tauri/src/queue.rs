@@ -199,6 +199,43 @@ impl DownloadManager {
         updated_jobs.len()
     }
 
+    /// Removes finished jobs from history (optionally deleting their files). Returns (removed, deleted_files).
+    pub async fn remove_jobs(&self, job_ids: &[String], delete_files: bool) -> Result<(usize, usize), String> {
+        let ids: std::collections::HashSet<&str> = job_ids.iter().map(|s| s.as_str()).collect();
+        let mut removed = 0usize;
+        let mut deleted = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        {
+            let mut guard = self.jobs.write().await;
+            guard.retain(|j| {
+                if !ids.contains(j.job_id.as_str())
+                    || matches!(j.status.as_str(), "queued" | "downloading" | "processing")
+                {
+                    return true;
+                }
+                if delete_files {
+                    if let Some(fp) = j.filepath.as_deref().filter(|p| !p.trim().is_empty()) {
+                        match fs::remove_file(fp) {
+                            Ok(()) => deleted += 1,
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(e) => {
+                                errors.push(format!("{}: {e}", j.title));
+                                return true;
+                            }
+                        }
+                    }
+                }
+                removed += 1;
+                false
+            });
+            let _ = self.storage.save_history(&guard);
+        }
+        if removed == 0 && !errors.is_empty() {
+            return Err(errors.remove(0));
+        }
+        Ok((removed, deleted))
+    }
+
     pub async fn clear_history(&self, app: &AppHandle) {
         {
             let mut guard = self.jobs.write().await;

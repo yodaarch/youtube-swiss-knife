@@ -6,11 +6,14 @@ import {
   GEMINI_MODEL_PRESETS,
   THEME_LIST,
   UI_TEMPLATES,
+  WINDOW_EFFECTS,
   applyThemeAndTemplate,
+  applyWindowEffect,
 } from "../themes";
 import {
   $,
   appBus,
+  ensureSettingsSynced,
   esc,
   fmtUsd,
   markSettingsDirty,
@@ -64,6 +67,9 @@ export function updateAiUsageKpis() {
 }
 
 export function renderSettingsTab() {
+  document.querySelectorAll<HTMLButtonElement>("#settings-sub-nav .seg-btn").forEach((b) =>
+    b.classList.toggle("active", b.dataset.stab === state.settingsTab)
+  );
   const s = state.settings;
   const host = $("settings-body");
 
@@ -94,18 +100,30 @@ export function renderSettingsTab() {
       </div>
 
       <div class="card settings-section">
+        <div class="section-title">Window Material (Windows 11 Mica / Glass) <span style="color:var(--text-muted);font-weight:400;font-size:12px">(instant live preview)</span></div>
+        <div class="effect-grid">
+          ${WINDOW_EFFECTS.map(
+            (ef) => `<button class="effect-card ${(s.windowEffect || "none") === ef.id ? "selected" : ""}" data-pick-effect="${ef.id}" type="button">
+              <div class="tpl-title">${esc(ef.label)}</div>
+              <div class="tpl-desc">${esc(ef.description)}</div>
+            </button>`
+          ).join("")}
+        </div>
+      </div>
+
+      <div class="card settings-section">
         <div class="section-title">Language, Storage &amp; Defaults</div>
         <div class="field">
           <label>Default Download Folder</label>
-          <div style="display:flex;gap:8px">
-            <input id="set-dl-dir" class="input" value="${esc(s.defaultDownloadDir)}" />
+          <div style="display:flex;gap:8px;min-width:0">
+            <input id="set-dl-dir" class="input flex-1-min0" value="${esc(s.defaultDownloadDir)}" />
             <button id="browse-dl-dir" class="btn" type="button">Browse</button>
           </div>
         </div>
         <div class="form-grid-3">
           <div class="field">
             <label>Language</label>
-            <select id="set-lang" class="select">
+            <select id="set-lang" class="select" style="min-width:0;width:100%">
               <option value="en" ${s.language === "en" ? "selected" : ""}>English (EN)</option>
               <option value="fr" ${s.language === "fr" ? "selected" : ""}>Français (FR)</option>
               <option value="ar" ${s.language === "ar" ? "selected" : ""}>العربية (AR)</option>
@@ -113,13 +131,13 @@ export function renderSettingsTab() {
           </div>
           <div class="field">
             <label>Default Preset</label>
-            <select id="set-preset" class="select">
+            <select id="set-preset" class="select" style="min-width:0;width:100%">
               ${DOWNLOAD_PRESETS.map((p) => `<option value="${esc(p)}" ${s.defaultPreset === p ? "selected" : ""}>${esc(p)}</option>`).join("")}
             </select>
           </div>
           <div class="field">
             <label>Default Export Format</label>
-            <select id="set-export" class="select">
+            <select id="set-export" class="select" style="min-width:0;width:100%">
               ${["csv", "json", "txt", "md"].map((f) => `<option value="${f}" ${s.defaultExportFormat === f ? "selected" : ""}>.${f.toUpperCase()}</option>`).join("")}
             </select>
           </div>
@@ -127,34 +145,56 @@ export function renderSettingsTab() {
         <label class="check-row"><input id="set-include-titles" type="checkbox" ${s.includeTitlesOnExport ? "checked" : ""} /> Include titles in .txt exports</label>
         <label class="check-row"><input id="set-notify" type="checkbox" ${s.notifyOnComplete ? "checked" : ""} /> Notify when downloads finish</label>
       </div>
+
+      <div class="card settings-section">
+        <div class="section-title">Setup Wizard</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div style="font-size:12px;color:var(--text-muted)">Configure your download folder, theme &amp; window material, default preset, and optional AI provider.</div>
+          <button id="rerun-wizard-btn" class="btn btn-sm" type="button">Re-run Setup Wizard</button>
+        </div>
+      </div>
     `;
 
     host.querySelectorAll<HTMLButtonElement>("[data-pick-theme]").forEach((btn) => {
       btn.onclick = () => {
         state.settings.theme = btn.dataset.pickTheme!;
         markSettingsDirty();
-        applyThemeAndTemplate(state.settings.theme, state.settings.uiTemplate);
+        applyThemeAndTemplate(state.settings.theme, state.settings.uiTemplate, state.settings.windowEffect);
         host.querySelectorAll("[data-pick-theme]").forEach((b) => b.classList.toggle("selected", b === btn));
+        void ensureSettingsSynced();
       };
     });
     host.querySelectorAll<HTMLButtonElement>("[data-pick-tpl]").forEach((btn) => {
       btn.onclick = () => {
-        state.settings.uiTemplate = btn.dataset.pickTpl!;
+        const tpl = btn.dataset.pickTpl!;
+        state.settings.uiTemplate = tpl;
         markSettingsDirty();
+        state.sidebarCollapsed = tpl === "focus";
         const sb = document.getElementById("sidebar");
         if (sb) {
           sb.classList.remove("force-open");
-          if (state.settings.uiTemplate !== "focus") {
-            state.sidebarCollapsed = false;
-            sb.classList.remove("collapsed");
-            const rbtn = document.getElementById("rail-toggle-btn");
-            if (rbtn) rbtn.textContent = "‹";
-          }
+          sb.classList.toggle("collapsed", state.sidebarCollapsed);
         }
-        applyThemeAndTemplate(state.settings.theme, state.settings.uiTemplate);
+        const rbtn = document.getElementById("rail-toggle-btn");
+        if (rbtn) rbtn.textContent = state.sidebarCollapsed ? "›" : "‹";
+        applyThemeAndTemplate(state.settings.theme, state.settings.uiTemplate, state.settings.windowEffect);
         host.querySelectorAll("[data-pick-tpl]").forEach((b) => b.classList.toggle("selected", b === btn));
+        void ensureSettingsSynced();
       };
     });
+    host.querySelectorAll<HTMLButtonElement>("[data-pick-effect]").forEach((btn) => {
+      btn.onclick = () => {
+        const effectId = btn.dataset.pickEffect || "none";
+        state.settings.windowEffect = effectId;
+        markSettingsDirty();
+        host.querySelectorAll("[data-pick-effect]").forEach((b) => b.classList.toggle("selected", b === btn));
+        void applyWindowEffect(effectId, state.settings.theme);
+        void ensureSettingsSynced();
+      };
+    });
+    $("rerun-wizard-btn").onclick = () => {
+      appBus.openOnboarding();
+    };
     $("browse-dl-dir").onclick = async () => {
       const picked = await openDialog({
         directory: true,
@@ -203,7 +243,7 @@ export function renderSettingsTab() {
         <div class="form-grid-3">
           <div class="field">
             <label>Concurrent Downloads (1–4)</label>
-            <select id="set-workers" class="select">
+            <select id="set-workers" class="select" style="min-width:0;width:100%">
               ${[1, 2, 3, 4].map((n) => `<option value="${n}" ${s.maxConcurrentDownloads === n ? "selected" : ""}>${n}</option>`).join("")}
             </select>
           </div>
@@ -223,7 +263,7 @@ export function renderSettingsTab() {
           </div>
           <div class="field">
             <label>Preferred Audio Language</label>
-            <select id="set-alang" class="select">
+            <select id="set-alang" class="select" style="min-width:0;width:100%">
               ${["default", "en", "fr", "ar", "es", "de", "ja"].map((l) => `<option value="${l}" ${s.preferredAudioLang === l ? "selected" : ""}>${l}</option>`).join("")}
             </select>
           </div>
@@ -243,7 +283,7 @@ export function renderSettingsTab() {
         <div class="form-grid-3">
           <div class="field">
             <label>SponsorBlock</label>
-            <select id="set-sb-mode" class="select">
+            <select id="set-sb-mode" class="select" style="min-width:0;width:100%">
               ${["off", "mark", "remove"].map((m) => `<option value="${m}" ${s.sponsorblockMode === m ? "selected" : ""}>${m}</option>`).join("")}
             </select>
           </div>
@@ -263,7 +303,7 @@ export function renderSettingsTab() {
         <div class="form-grid">
           <div class="field">
             <label>Template Preset</label>
-            <select id="set-fn-preset" class="select">
+            <select id="set-fn-preset" class="select" style="min-width:0;width:100%">
               ${FILENAME_PRESETS.map((p) => `<option value="${esc(p.template)}" ${s.filenameTemplate === p.template ? "selected" : ""}>${esc(p.label)}</option>`).join("")}
               <option value="__custom__" ${FILENAME_PRESETS.some((p) => p.template === s.filenameTemplate) ? "" : "selected"}>Custom template…</option>
             </select>
@@ -384,14 +424,14 @@ export function renderSettingsTab() {
         <div class="form-grid">
           <div class="field">
             <label>Cookie Source</label>
-            <select id="set-cookie-src" class="select">
+            <select id="set-cookie-src" class="select" style="min-width:0;width:100%">
               ${["none", "chrome", "firefox", "edge", "brave", "file"].map((c) => `<option value="${c}" ${s.cookieSource === c ? "selected" : ""}>${c}</option>`).join("")}
             </select>
           </div>
           <div class="field">
             <label>cookies.txt File Path</label>
-            <div style="display:flex;gap:6px">
-              <input id="set-cookie-file" class="input" placeholder="Path to cookies.txt" value="${esc(s.cookieFilePath)}" />
+            <div style="display:flex;gap:6px;min-width:0">
+              <input id="set-cookie-file" class="input flex-1-min0" placeholder="Path to cookies.txt" value="${esc(s.cookieFilePath)}" />
               <button id="browse-cookie" class="btn" type="button">Choose</button>
             </div>
           </div>
@@ -476,7 +516,7 @@ export function renderSettingsTab() {
         <div class="form-grid">
           <div class="field">
             <label>Active Provider</label>
-            <select id="set-ai-prov" class="select">
+            <select id="set-ai-prov" class="select" style="min-width:0;width:100%">
               <option value="none" ${s.aiProvider === "none" ? "selected" : ""}>Disabled (none)</option>
               <option value="gemini" ${s.aiProvider === "gemini" ? "selected" : ""}>Google Gemini API</option>
               <option value="ollama" ${s.aiProvider === "ollama" ? "selected" : ""}>Ollama (100% Local · Free)</option>
@@ -484,7 +524,7 @@ export function renderSettingsTab() {
           </div>
           <div class="field">
             <label>Gemini Model Preset</label>
-            <select id="set-gem-preset" class="select">
+            <select id="set-gem-preset" class="select" style="min-width:0;width:100%">
               ${GEMINI_MODEL_PRESETS.map((p) => `<option value="${esc(p.id)}" ${presetVal === p.id ? "selected" : ""}>${esc(p.label)}</option>`).join("")}
               <option value="custom" ${presetVal === "custom" ? "selected" : ""}>Custom model ID…</option>
             </select>
@@ -494,8 +534,8 @@ export function renderSettingsTab() {
         <div class="form-grid">
           <div class="field">
             <label>Gemini API Key</label>
-            <div style="display:flex;gap:6px">
-              <input id="set-gem-key" class="input" type="${state.gemKeyVisible ? "text" : "password"}" placeholder="Paste AIza… API key" value="${esc(s.geminiApiKey)}" />
+            <div style="display:flex;gap:6px;min-width:0">
+              <input id="set-gem-key" class="input flex-1-min0" type="${state.gemKeyVisible ? "text" : "password"}" placeholder="Paste AIza… API key" value="${esc(s.geminiApiKey)}" />
               <button id="toggle-gem-key-btn" class="btn btn-sm" type="button">${state.gemKeyVisible ? "Hide" : "Show"}</button>
               <button id="test-gem-key-btn" class="btn btn-sm" type="button" title="Validate key via metadata GET (0 tokens billed)">Test (0 tok)</button>
             </div>
@@ -525,7 +565,7 @@ export function renderSettingsTab() {
         <div class="form-grid-3">
           <div class="field">
             <label>Thinking Depth (saves hidden tokens)</label>
-            <select id="set-ai-thinking" class="select">
+            <select id="set-ai-thinking" class="select" style="min-width:0;width:100%">
               <option value="minimal" ${s.aiThinkingLevel === "minimal" ? "selected" : ""}>minimal (Recommended · Lowest cost)</option>
               <option value="low" ${s.aiThinkingLevel === "low" ? "selected" : ""}>low (Light reasoning)</option>
               <option value="medium" ${s.aiThinkingLevel === "medium" ? "selected" : ""}>medium (More reasoning tokens)</option>
@@ -533,7 +573,7 @@ export function renderSettingsTab() {
           </div>
           <div class="field">
             <label>Max Output Tokens</label>
-            <select id="set-ai-max-out" class="select">
+            <select id="set-ai-max-out" class="select" style="min-width:0;width:100%">
               ${[512, 1024, 2048, 4096]
                 .map((n) => `<option value="${n}" ${s.aiMaxOutputTokens === n ? "selected" : ""}>${n}${n === 1024 ? " (Recommended)" : ""}</option>`)
                 .join("")}
@@ -541,7 +581,7 @@ export function renderSettingsTab() {
           </div>
           <div class="field">
             <label>Max Transcript Budget</label>
-            <select id="set-ai-max-chars" class="select">
+            <select id="set-ai-max-chars" class="select" style="min-width:0;width:100%">
               ${[
                 { chars: 12000, label: "12,000 chars (~3k tok · Ultra-light)" },
                 { chars: 24000, label: "24,000 chars (~6k tok · Recommended)" },
@@ -715,7 +755,7 @@ export function bindSettingsEvents() {
       await invoke("save_settings", { settings: state.settings });
       state.settingsDirty = false;
       updateSaveSettingsButton();
-      applyThemeAndTemplate(state.settings.theme, state.settings.uiTemplate);
+      applyThemeAndTemplate(state.settings.theme, state.settings.uiTemplate, state.settings.windowEffect);
       appBus.applyTranslations();
       updateSidebarAiStatus();
       showToast("Settings saved", "success");

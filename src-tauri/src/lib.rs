@@ -4,6 +4,7 @@ mod models;
 mod queue;
 mod storage;
 mod tools;
+mod transcripts;
 mod ytdlp;
 
 use chrono::Utc;
@@ -19,7 +20,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use storage::Storage;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
+use transcripts::{
+    IndexedDoc, TranscriptDoc, TranscriptIndex, TranscriptIndexEntry, TranscriptIndexProgress,
+    TranscriptIndexReport, TranscriptSearchResponse, TranscriptSegment,
+};
 use tokio::sync::{Mutex, RwLock};
 
 const MAX_AI_CACHE_ENTRIES: usize = 250;
@@ -46,6 +51,9 @@ pub struct AppState {
     pub ai_usage: Mutex<AiUsageStats>,
     pub ai_in_flight: Arc<AtomicBool>,
     pub transcript_cache: Mutex<HashMap<String, String>>,
+    pub transcript_index: TranscriptIndex,
+    pub transcript_indexing: Arc<AtomicBool>,
+    pub transcript_cancel: Arc<AtomicBool>,
 }
 
 #[tauri::command]
@@ -1386,6 +1394,319 @@ async fn reset_archive_file(state: State<'_, AppState>) -> Result<(), String> {
     state.storage.reset_archive()
 }
 
+// ===================== Library =====================
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PathStat {
+    path: String,
+    exists: bool,
+    size: u64,
+}
+
+#[tauri::command]
+async fn stat_paths(paths: Vec<String>) -> Result<Vec<PathStat>, String> {
+    Ok(paths
+        .into_iter()
+        .map(|p| {
+            let md = std::fs::metadata(&p).ok().filter(|m| m.is_file());
+            PathStat {
+                exists: md.is_some(),
+                size: md.map(|m| m.len()).unwrap_or(0),
+                path: p,
+            }
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn remove_history_jobs(
+    state: State<'_, AppState>,
+    job_ids: Vec<String>,
+    delete_files: bool,
+) -> Result<(usize, usize), String> {
+    state.downloads.remove_jobs(&job_ids, delete_files).await
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowAppearanceResult {
+    theme_mode: String,
+    effect: String,
+}
+
+#[tauri::command]
+async fn set_window_appearance(
+    window: tauri::WebviewWindow,
+    theme_mode: String,
+    effect: String,
+) -> Result<WindowAppearanceResult, String> {
+    let target_theme = match theme_mode.as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    let _ = window.set_theme(target_theme);
+
+    let is_dark = match theme_mode.as_str() {
+        "light" => false,
+        "dark" => true,
+        _ => match window.theme() {
+            Ok(tauri::Theme::Light) => false,
+            _ => true,
+        },
+    };
+
+    let _ = window.set_effects(None);
+
+    let normalized_effect = match effect.as_str() {
+        "mica" | "acrylic" | "tabbed" => effect.as_str(),
+        _ => "none",
+    };
+
+    let mut applied_effect = "none";
+    if normalized_effect != "none" {
+        use tauri::window::{Color, Effect, EffectsBuilder};
+        let cfg = match normalized_effect {
+            "mica" => EffectsBuilder::new()
+                .effect(if is_dark { Effect::MicaDark } else { Effect::MicaLight })
+                .build(),
+            "tabbed" => EffectsBuilder::new()
+                .effect(if is_dark { Effect::TabbedDark } else { Effect::TabbedLight })
+                .build(),
+            "acrylic" => EffectsBuilder::new()
+                .effect(Effect::Acrylic)
+                .color(if is_dark {
+                    Color(11, 13, 18, 180)
+                } else {
+                    Color(243, 245, 249, 210)
+                })
+                .build(),
+            _ => unreachable!(),
+        };
+        if window.set_effects(Some(cfg)).is_ok() {
+            applied_effect = normalized_effect;
+        } else {
+            let _ = window.set_effects(None);
+        }
+    }
+
+    Ok(WindowAppearanceResult {
+        theme_mode: if is_dark { "dark" } else { "light" }.to_string(),
+        effect: applied_effect.to_string(),
+    })
+}
+
+#[tauri::command]
+async fn open_download_dir(state: State<'_, AppState>) -> Result<String, String> {
+    let configured = state.settings.read().await.default_download_dir.trim().to_string();
+    let dir = if configured.is_empty() {
+        AppSettings::default().default_download_dir
+    } else {
+        configured
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    open_path(dir.clone(), false).await?;
+    Ok(dir)
+}
+
+// ===================== Transcript Search (local, 0 tokens) =====================
+
+#[tauri::command]
+async fn list_transcript_index(state: State<'_, AppState>) -> Result<Vec<TranscriptIndexEntry>, String> {
+    let idx = state.transcript_index.read().await;
+    let mut entries: Vec<TranscriptIndexEntry> = idx.values().map(|d| d.entry()).collect();
+    entries.sort_by(|a, b| b.indexed_at.cmp(&a.indexed_at));
+    Ok(entries)
+}
+
+#[tauri::command]
+async fn get_transcript(state: State<'_, AppState>, video_id: String) -> Result<TranscriptDoc, String> {
+    state
+        .transcript_index
+        .read()
+        .await
+        .get(&video_id)
+        .map(|d| d.doc.clone())
+        .ok_or_else(|| "This video's transcript is not indexed yet.".to_string())
+}
+
+#[tauri::command]
+async fn remove_transcripts(state: State<'_, AppState>, video_ids: Vec<String>) -> Result<usize, String> {
+    let mut idx = state.transcript_index.write().await;
+    let mut removed = 0usize;
+    for id in &video_ids {
+        if idx.remove(id).is_some() {
+            removed += 1;
+        }
+        transcripts::delete_doc(&state.storage.data_dir, id);
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+async fn search_transcripts(
+    state: State<'_, AppState>,
+    query: String,
+    video_ids: Option<Vec<String>>,
+) -> Result<TranscriptSearchResponse, String> {
+    let started = std::time::Instant::now();
+    let docs: Vec<Arc<IndexedDoc>> = {
+        let idx = state.transcript_index.read().await;
+        match video_ids {
+            Some(ids) if !ids.is_empty() => ids.iter().filter_map(|id| idx.get(id).cloned()).collect(),
+            _ => idx.values().cloned().collect(),
+        }
+    };
+    let searched_videos = docs.len();
+    let q = query.clone();
+    let (results, total_hits) = tokio::task::spawn_blocking(move || transcripts::search_docs(&docs, &q))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(TranscriptSearchResponse {
+        query,
+        results,
+        total_hits,
+        searched_videos,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+#[tauri::command]
+async fn cancel_transcript_index(state: State<'_, AppState>) -> Result<(), String> {
+    state.transcript_cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+async fn index_transcripts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<VideoItem>,
+    force: Option<bool>,
+) -> Result<TranscriptIndexReport, String> {
+    if state.transcript_indexing.swap(true, Ordering::SeqCst) {
+        return Err("Transcript indexing is already running.".to_string());
+    }
+    let _guard = InFlightGuard(state.transcript_indexing.clone());
+    state.transcript_cancel.store(false, Ordering::SeqCst);
+
+    let settings = state.settings.read().await.clone();
+    let force = force.unwrap_or(false);
+    let mut report = TranscriptIndexReport::default();
+    let mut todo: Vec<VideoItem> = Vec::new();
+    {
+        let idx = state.transcript_index.read().await;
+        let mut seen = HashSet::new();
+        for it in items {
+            if it.video_id.trim().is_empty() || it.url.trim().is_empty() || !seen.insert(it.video_id.clone()) {
+                continue;
+            }
+            if !force && idx.contains_key(&it.video_id) {
+                report.skipped += 1;
+                continue;
+            }
+            todo.push(it);
+        }
+    }
+
+    let total = todo.len();
+    let bin_dir = state.storage.bin_dir.clone();
+    let data_dir = state.storage.data_dir.clone();
+    let index = state.transcript_index.clone();
+    let cancel = state.transcript_cancel.clone();
+    let sem = Arc::new(tokio::sync::Semaphore::new(3));
+    let mut set = tokio::task::JoinSet::new();
+    for it in todo {
+        let sem = sem.clone();
+        let bin_dir = bin_dir.clone();
+        let settings = settings.clone();
+        let cancel = cancel.clone();
+        set.spawn(async move {
+            let _permit = sem.acquire_owned().await.ok();
+            if cancel.load(Ordering::SeqCst) {
+                return (it, Err("cancelled".to_string()));
+            }
+            let res = ytdlp::fetch_subtitle_vtt(&bin_dir, &it.url, &settings).await;
+            (it, res)
+        });
+    }
+
+    let mut done = 0usize;
+    while let Some(joined) = set.join_next().await {
+        done += 1;
+        let Ok((it, res)) = joined else {
+            report.failed += 1;
+            continue;
+        };
+        match res {
+            Ok((lang, raw)) => {
+                let segments: Vec<TranscriptSegment> = ytdlp::vtt_to_segments(&raw)
+                    .into_iter()
+                    .map(|(start, text)| TranscriptSegment { start, text })
+                    .collect();
+                if segments.is_empty() {
+                    report.failed += 1;
+                    if report.errors.len() < 6 {
+                        report.errors.push(format!("{}: captions were empty", it.title.chars().take(48).collect::<String>()));
+                    }
+                } else {
+                    let doc = TranscriptDoc {
+                        video_id: it.video_id.clone(),
+                        title: it.title.clone(),
+                        channel: it.channel.clone(),
+                        url: it.url.clone(),
+                        duration: it.duration,
+                        thumbnail_url: it.thumbnail_url.clone(),
+                        lang,
+                        indexed_at: Utc::now().to_rfc3339(),
+                        segments,
+                    };
+                    match transcripts::save_doc(&data_dir, &doc) {
+                        Ok(()) => {
+                            index
+                                .write()
+                                .await
+                                .insert(doc.video_id.clone(), Arc::new(IndexedDoc::new(doc)));
+                            report.indexed += 1;
+                        }
+                        Err(e) => {
+                            report.failed += 1;
+                            if report.errors.len() < 6 {
+                                report.errors.push(e);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) if e == "cancelled" => {}
+            Err(e) => {
+                report.failed += 1;
+                if report.errors.len() < 6 {
+                    let first = e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+                    report.errors.push(format!(
+                        "{}: {}",
+                        it.title.chars().take(48).collect::<String>(),
+                        first.chars().take(160).collect::<String>()
+                    ));
+                }
+            }
+        }
+        let _ = app.emit(
+            "transcript-index-progress",
+            TranscriptIndexProgress {
+                done,
+                total,
+                indexed: report.indexed,
+                failed: report.failed,
+                current_title: it.title.clone(),
+            },
+        );
+    }
+    report.cancelled = cancel.load(Ordering::SeqCst);
+    Ok(report)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let storage = Storage::new();
@@ -1397,6 +1718,8 @@ pub fn run() {
     let mut ai_usage = storage.load_ai_usage();
     ai::normalize_usage_day(&mut ai_usage);
     let downloads = DownloadManager::new(storage.clone(), settings.max_concurrent_downloads);
+    let transcript_index: TranscriptIndex =
+        Arc::new(RwLock::new(transcripts::load_all(&storage.data_dir)));
 
     let app_state = AppState {
         storage,
@@ -1410,6 +1733,9 @@ pub fn run() {
         ai_usage: Mutex::new(ai_usage),
         ai_in_flight: Arc::new(AtomicBool::new(false)),
         transcript_cache: Mutex::new(HashMap::new()),
+        transcript_index,
+        transcript_indexing: Arc::new(AtomicBool::new(false)),
+        transcript_cancel: Arc::new(AtomicBool::new(false)),
     };
 
     tauri::Builder::default()
@@ -1453,6 +1779,16 @@ pub fn run() {
             open_path,
             open_archive_file,
             reset_archive_file,
+            stat_paths,
+            remove_history_jobs,
+            open_download_dir,
+            set_window_appearance,
+            list_transcript_index,
+            get_transcript,
+            remove_transcripts,
+            search_transcripts,
+            cancel_transcript_index,
+            index_transcripts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running YouTube Swiss Knife");

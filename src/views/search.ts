@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { attachHoverScrub } from "../components/scrub";
 import { DOWNLOAD_PRESETS } from "../themes";
 import {
   $,
@@ -107,7 +108,7 @@ export function renderSearchViewShell(): string {
           <button class="seg-btn active" data-slayout="grid" title="Visual Card Grid">▦ Cards</button>
           <button class="seg-btn" data-slayout="list" title="Compact List">☰ List</button>
         </div>
-        <div class="dock-group" style="margin-left:auto">
+        <div class="dock-group" style="margin-inline-start:auto">
           <button id="search-themes-btn" class="btn btn-sm" type="button">🏷 Discover Themes</button>
           <button id="search-toggle-all-btn" class="btn btn-sm" type="button" style="display:none">Show All</button>
           <button id="search-send-exp-btn" class="btn btn-sm" type="button" title="Send current results to Explorer table">📺 Open in Explorer</button>
@@ -140,6 +141,7 @@ export function renderSearchViewShell(): string {
           ${DOWNLOAD_PRESETS.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("")}
         </select>
         <button id="search-dl-sel-btn" class="btn btn-primary btn-sm" type="button">⬇ Download Selected</button>
+        <button id="search-index-tx-btn" class="btn btn-sm" type="button" title="Index transcripts of selected videos for instant 0-token phrase search">💬 Index Transcripts</button>
         <button id="search-export-sel-btn" class="btn btn-sm" type="button">Export</button>
         <button id="search-batch-txt-btn" class="btn btn-sm" type="button">Batch .txt</button>
         <button id="search-sel-to-exp-btn" class="btn btn-sm" type="button">→ Send Selected to Explorer</button>
@@ -220,7 +222,7 @@ function renderSearchPreflightStrip() {
     pf.totalCount > pf.evaluatedCount ? ` (first ${pf.evaluatedCount} of ${pf.totalCount})` : "";
 
   el.innerHTML = `
-    <div>
+    <div style="min-width:0;flex:1 1 320px">
       <strong>Quota Preview (${esc(label)}):</strong>
       1 Gemini call (ranks + generates topic chips) · <code>${esc(pf.model)}</code> (${esc(pf.thinkingLevel)}) ·
       <strong>${pf.evaluatedCount} videos</strong>${esc(capNote)} ·
@@ -255,7 +257,7 @@ function showAiNotConfiguredBanner(items: VideoItem[], query: string) {
   if (!el) return;
   el.classList.remove("hidden");
   el.innerHTML = `
-    <div>
+    <div style="min-width:0;flex:1 1 320px">
       <strong>AI Semantic mode is off:</strong> Connect your free <strong>Gemini API key</strong> (or local <strong>Ollama</strong>) in Settings for real conceptual AI ranking &amp; explanations — or switch to <strong>Fast Local</strong> (0 tokens).
     </div>
     <div class="dock-group">
@@ -278,6 +280,28 @@ function showAiNotConfiguredBanner(items: VideoItem[], query: string) {
 
 export function renderSearchView() {
   syncSearchSourceCounts();
+  document.querySelectorAll<HTMLButtonElement>("#search-source-nav .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.ssrc === state.searchSource);
+  });
+  document.querySelectorAll<HTMLButtonElement>("#search-mode-nav .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.smode === state.searchMode);
+  });
+  document.querySelectorAll<HTMLButtonElement>("#search-dur-nav .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.sdur === state.searchDuration);
+  });
+  document.querySelectorAll<HTMLButtonElement>("#search-type-nav .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.stype === state.searchTypeFilter);
+  });
+  document.querySelectorAll<HTMLButtonElement>("#search-layout-nav .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.slayout === state.searchLayout);
+  });
+  const sortSel = document.getElementById("search-sort-select") as HTMLSelectElement | null;
+  if (sortSel) sortSel.value = state.searchSort;
+  const limitSel = document.getElementById("search-limit-select") as HTMLSelectElement | null;
+  if (limitSel) limitSel.value = String(state.searchLimit);
+  const expandCb = document.getElementById("search-expand-cb") as HTMLInputElement | null;
+  if (expandCb) expandCb.checked = state.searchExpandAi;
+
   const hasItems = state.searchItems.length > 0;
   const hero = $("search-hero");
   hero.classList.toggle("landing", !hasItems);
@@ -388,6 +412,7 @@ export function renderSearchView() {
             <div class="vcard-actions">
               <button class="btn btn-primary btn-xs" data-card-act="dl" data-svid="${esc(item.videoId)}" type="button">⬇ Download</button>
               <button class="btn btn-xs" data-card-act="ai" data-svid="${esc(item.videoId)}" type="button">✨ Summary</button>
+              <button class="btn btn-xs" data-card-act="tx" data-svid="${esc(item.videoId)}" type="button" title="Index transcript for instant phrase search">💬 Index</button>
               <button class="btn btn-xs" data-card-act="fmt" data-svid="${esc(item.videoId)}" type="button" title="Pick exact stream/format">🎛</button>
               <button class="btn btn-ghost btn-xs" data-card-act="open" data-svid="${esc(item.videoId)}" type="button" title="Open on YouTube">↗</button>
             </div>
@@ -962,6 +987,7 @@ export function bindSearchEvents() {
       const act = actBtn.dataset.cardAct;
       if (act === "dl") void appBus.doDownload([item], null, state.preset);
       else if (act === "ai") void appBus.runAiSummary(item);
+      else if (act === "tx") void appBus.indexTranscripts([item]);
       else if (act === "fmt") void appBus.openFormatPicker(item);
       else if (act === "open") openUrl(item.url);
       return;
@@ -984,6 +1010,18 @@ export function bindSearchEvents() {
       renderSearchView();
     }
   };
+
+  attachHoverScrub($("search-grid"), ".vcard-thumb", (thumbEl: HTMLElement) => {
+    const vid = thumbEl.dataset.cardOpen || thumbEl.closest<HTMLElement>("[data-svid]")?.dataset.svid;
+    if (!vid) return null;
+    const item = state.searchItems.find((i) => i.videoId === vid);
+    if (!item) return null;
+    const baseSrc =
+      item.thumbnailUrl ||
+      (item.videoId.length === 11 ? `https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg` : "");
+    if (!baseSrc) return null;
+    return { videoId: item.videoId, duration: item.duration, baseSrc };
+  });
 
   $("search-grid").ondblclick = (e) => {
     const card = (e.target as HTMLElement).closest<HTMLElement>("[data-svid]");
@@ -1011,6 +1049,14 @@ export function bindSearchEvents() {
 
   $("search-dl-sel-btn").onclick = () => {
     void appBus.doDownload(getSelectedSearchItems(), null, state.preset);
+  };
+  $("search-index-tx-btn").onclick = () => {
+    const selected = getSelectedSearchItems();
+    if (selected.length === 0) {
+      showToast("Select one or more videos first.", "info");
+      return;
+    }
+    void appBus.indexTranscripts(selected);
   };
   $("search-export-sel-btn").onclick = () => {
     void appBus.exportItems(getSelectedSearchItems(), "selected video(s)");

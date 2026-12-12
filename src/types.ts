@@ -134,6 +134,8 @@ export interface AppSettings {
   aiDailyTokenLimit: number;
   ollamaUrl: string;
   ollamaModel: string;
+  onboardingDone: boolean;
+  windowEffect: string;
 }
 
 export interface AiUsageStats {
@@ -259,4 +261,84 @@ export interface AiCatalogPreflight {
   dailyTokenLimit: number;
   cachedSearch: AiSearchResult | null;
   cachedThemes: AiThemesResult | null;
+}
+
+// ===== Transcript Search (local, 0 tokens) =====
+export interface TranscriptSegment {
+  start: number;
+  text: string;
+}
+
+export interface TranscriptDoc {
+  videoId: string;
+  title: string;
+  channel: string;
+  url: string;
+  duration: number | null;
+  thumbnailUrl: string | null;
+  lang: string;
+  indexedAt: string;
+  segments: TranscriptSegment[];
+}
+
+export interface TranscriptIndexEntry {
+  videoId: string;
+  title: string;
+  channel: string;
+  url: string;
+  duration: number | null;
+  thumbnailUrl: string | null;
+  lang: string;
+  indexedAt: string;
+  segmentCount: number;
+  wordCount: number;
+}
+
+export interface TranscriptHit {
+  start: number;
+  snippet: string;
+  exact: boolean;
+}
+
+export interface TranscriptVideoResult {
+  videoId: string;
+  title: string;
+  channel: string;
+  url: string;
+  duration: number | null;
+  thumbnailUrl: string | null;
+  lang: string;
+  totalHits: number;
+  score: number;
+  hits: TranscriptHit[];
+}
+
+export interface TranscriptSearchResponse {
+  query: string;
+  results: TranscriptVideoResult[];
+  totalHits: number;
+  searchedVideos: number;
+  elapsedMs: number;
+}
+
+export interface TranscriptIndexReport {
+  indexed: number;
+  skipped: number;
+  failed: number;
+  cancelled: boolean;
+  errors: string[];
+}
+
+export interface TranscriptIndexProgress {
+  done: number;
+  total: number;
+  indexed: number;
+  failed: number;
+  currentTitle: string;
+}
+
+export interface PathStat {
+  path: string;
+  exists: boolean;
+  size: number;
 }

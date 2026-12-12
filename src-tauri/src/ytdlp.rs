@@ -657,12 +657,12 @@ fn pick_vtt_by_lang(files: &[PathBuf], preferred: &[String]) -> PathBuf {
     sorted[0].clone()
 }
 
-pub async fn fetch_transcript_text(
+/// Downloads the best-matching subtitle track as raw WebVTT. Returns (language code, raw vtt).
+pub async fn fetch_subtitle_vtt(
     bin_dir: &Path,
     url: &str,
-    fmt: &str,
     settings: &AppSettings,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let exe = find_ytdlp(bin_dir)
         .ok_or_else(|| "yt-dlp not found. Click Verify / Repair first.".to_string())?;
     let temp_dir = std::env::temp_dir().join(format!("ytswk-subs-{}", uuid::Uuid::new_v4()));
@@ -714,16 +714,106 @@ pub async fn fetch_transcript_text(
         })
     } else {
         let chosen = pick_vtt_by_lang(&vtts, &langs);
-        let raw = fs::read_to_string(&chosen).map_err(|e| e.to_string())?;
-        Ok(if fmt.eq_ignore_ascii_case("srt") {
-            vtt_to_srt(&raw)
-        } else {
-            format!("{}\n", vtt_to_clean_text(&raw))
-        })
+        let lang = chosen
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.rsplit_once('.').map(|(_, l)| l.to_string()))
+            .unwrap_or_default();
+        fs::read_to_string(&chosen)
+            .map(|raw| (lang, raw))
+            .map_err(|e| e.to_string())
     };
 
     let _ = fs::remove_dir_all(&temp_dir);
     result
+}
+
+pub async fn fetch_transcript_text(
+    bin_dir: &Path,
+    url: &str,
+    fmt: &str,
+    settings: &AppSettings,
+) -> Result<String, String> {
+    let (_, raw) = fetch_subtitle_vtt(bin_dir, url, settings).await?;
+    Ok(if fmt.eq_ignore_ascii_case("srt") {
+        vtt_to_srt(&raw)
+    } else {
+        format!("{}\n", vtt_to_clean_text(&raw))
+    })
+}
+
+fn parse_vtt_time(raw: &str) -> Option<f64> {
+    let token = raw.split_whitespace().next()?.replace(',', ".");
+    let parts: Vec<&str> = token.split(':').collect();
+    let (h, m, s) = match parts.len() {
+        3 => (parts[0].parse::<f64>().ok()?, parts[1].parse::<f64>().ok()?, parts[2].parse::<f64>().ok()?),
+        2 => (0.0, parts[0].parse::<f64>().ok()?, parts[1].parse::<f64>().ok()?),
+        _ => return None,
+    };
+    Some(h * 3600.0 + m * 60.0 + s)
+}
+
+/// Converts WebVTT (including YouTube rolling auto-captions) into de-duplicated timed segments.
+pub fn vtt_to_segments(content: &str) -> Vec<(f64, String)> {
+    let mut segs: Vec<(f64, String)> = Vec::new();
+    let mut cur_start: Option<f64> = None;
+    let mut in_note = false;
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.starts_with("NOTE") {
+            in_note = true;
+            continue;
+        }
+        if in_note {
+            if line.is_empty() {
+                in_note = false;
+            }
+            continue;
+        }
+        if let Some((a, _)) = line.split_once("-->") {
+            cur_start = parse_vtt_time(a.trim());
+            continue;
+        }
+        let Some(start) = cur_start else { continue };
+        if line.is_empty()
+            || line.starts_with("WEBVTT")
+            || line.starts_with("Kind:")
+            || line.starts_with("Language:")
+        {
+            continue;
+        }
+        let clean = clean_vtt_line(line);
+        if clean.is_empty() {
+            continue;
+        }
+        if segs
+            .iter()
+            .rev()
+            .take(3)
+            .any(|(_, prev)| prev.eq_ignore_ascii_case(&clean))
+        {
+            continue;
+        }
+        if let Some(last) = segs.last_mut() {
+            let last_low = last.1.to_lowercase();
+            let clean_low = clean.to_lowercase();
+            if clean_low.starts_with(&last_low) {
+                last.1 = clean;
+                continue;
+            }
+            if last_low.starts_with(&clean_low) {
+                continue;
+            }
+            let deduped = trim_word_overlap(&last.1, &clean);
+            if deduped.is_empty() {
+                continue;
+            }
+            segs.push((start, deduped));
+        } else {
+            segs.push((start, clean));
+        }
+    }
+    segs
 }
 
 pub async fn export_comments_file(

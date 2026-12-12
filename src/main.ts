@@ -1,9 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { bindMiniEvents, renderMini, renderMiniShell, toggleMiniMode } from "./components/mini";
+import { bindPaletteEvents, closePalette, openPalette, renderPaletteShell } from "./components/palette";
+import { bindWizardEvents, closeOnboarding, openOnboarding, renderWizardShell } from "./components/wizard";
 import { createTranslator } from "./i18n";
 import { bindModalEvents, openBookmarksDrawer, openFormatPicker, runAiSummary } from "./modals";
 import {
   $,
+  ACTIVE_STATUSES,
+  ALL_VIEWS,
   DEFAULT_SETTINGS,
   appBus,
   ensureSettingsSynced,
@@ -16,8 +21,8 @@ import {
   updateSidebarAiStatus,
 } from "./state";
 import type { ViewKey } from "./state";
-import { AI_STYLES, DOWNLOAD_PRESETS, applyThemeAndTemplate } from "./themes";
-import type { AppSettings, Bookmark, DownloadJob, ToolStatus } from "./types";
+import { AI_STYLES, DOWNLOAD_PRESETS, applyAppearance } from "./themes";
+import type { AppSettings, Bookmark, DownloadJob, ToolStatus, TranscriptIndexProgress } from "./types";
 import { bindAnalyticsEvents, renderAnalytics, renderAnalyticsViewShell } from "./views/analytics";
 import {
   bindExplorerEvents,
@@ -32,6 +37,13 @@ import {
   saveBatchSubs,
   updateColumnHeadings,
 } from "./views/explorer";
+import {
+  bindLibraryEvents,
+  refreshLibraryStats,
+  renderLibrary,
+  renderLibraryDeleteModalShell,
+  renderLibraryViewShell,
+} from "./views/library";
 import { bindQueueEvents, renderQueue, renderQueueViewShell } from "./views/queue";
 import {
   bindSearchEvents,
@@ -45,6 +57,15 @@ import {
   renderSettingsViewShell,
   updateAiUsageKpis,
 } from "./views/settings";
+import {
+  bindTranscriptsEvents,
+  indexTranscriptsFlow,
+  openTranscriptSearch,
+  refreshTranscriptIndex,
+  renderTranscriptViewerModalShell,
+  renderTranscripts,
+  renderTranscriptsViewShell,
+} from "./views/transcripts";
 
 function buildShell() {
   const t = createTranslator(state.settings.language);
@@ -65,9 +86,17 @@ function buildShell() {
           <span class="side-nav-icon">🔍</span>
           <span class="side-nav-label hide-when-rail" data-i18n="navSearch">${t("navSearch")}</span>
         </button>
+        <button class="side-nav-btn" data-view="transcripts" title="Search inside Transcripts (0 AI tokens)" type="button">
+          <span class="side-nav-icon">💬</span>
+          <span class="side-nav-label hide-when-rail" data-i18n="navTranscripts">${t("navTranscripts")}</span>
+        </button>
         <button class="side-nav-btn" data-view="explorer" title="Channel / Playlist Explorer" type="button">
           <span class="side-nav-icon">📺</span>
           <span class="side-nav-label hide-when-rail" data-i18n="navExplorer">${t("navExplorer")}</span>
+        </button>
+        <button class="side-nav-btn" data-view="library" title="Downloaded Media Library" type="button">
+          <span class="side-nav-icon">📚</span>
+          <span class="side-nav-label hide-when-rail" data-i18n="navLibrary">${t("navLibrary")}</span>
         </button>
         <button class="side-nav-btn" data-view="queue" title="Download Queue &amp; History" type="button">
           <span class="side-nav-icon">⬇</span>
@@ -89,6 +118,18 @@ function buildShell() {
       </nav>
 
       <div class="sidebar-footer">
+        <div class="sidebar-quick-row">
+          <button id="open-palette-btn" class="sidebar-quick-btn" type="button" title="Command Palette (Ctrl+K)">
+            <span class="side-nav-icon">⌘</span>
+            <span class="sidebar-quick-label hide-when-rail" data-i18n="cmdPalette">${t("cmdPalette")}</span>
+            <kbd class="palette-kbd hide-when-rail">Ctrl+K</kbd>
+          </button>
+          <button id="mini-toggle-btn" class="sidebar-quick-btn" type="button" title="Toggle Always-on-Top Mini Mode">
+            <span class="side-nav-icon">🗗</span>
+            <span class="sidebar-quick-label hide-when-rail" data-i18n="miniMode">${t("miniMode")}</span>
+          </button>
+        </div>
+
         <button id="sidebar-ai-pill" class="ai-status-pill" type="button" title="Open AI &amp; Quota settings">
           <span id="dot-ai" class="dot warn"></span>
           <span id="lbl-ai-status" class="hide-when-rail" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">AI Off · Setup</span>
@@ -109,7 +150,9 @@ function buildShell() {
     <div class="main-column">
       <main class="workspace">
         <section id="view-search" class="view active">${renderSearchViewShell()}</section>
+        <section id="view-transcripts" class="view">${renderTranscriptsViewShell()}</section>
         <section id="view-explorer" class="view">${renderExplorerViewShell(t)}</section>
+        <section id="view-library" class="view">${renderLibraryViewShell()}</section>
         <section id="view-queue" class="view">${renderQueueViewShell()}</section>
         <section id="view-analytics" class="view">${renderAnalyticsViewShell()}</section>
         <section id="view-settings" class="view">${renderSettingsViewShell()}</section>
@@ -140,8 +183,8 @@ function buildShell() {
               <th style="width:110px">Resolution</th>
               <th style="width:60px">FPS</th>
               <th>Video / Audio Codecs</th>
-              <th style="width:92px;text-align:right">Size</th>
-              <th style="width:104px;text-align:right">Action</th>
+              <th style="width:92px;text-align:end">Size</th>
+              <th style="width:104px;text-align:end">Action</th>
             </tr>
           </thead>
           <tbody id="format-tbody"></tbody>
@@ -198,12 +241,19 @@ function buildShell() {
     <button class="ctx-item" data-act="copy-title" type="button">📋 Copy Title</button>
     <div class="ctx-sep"></div>
     <button class="ctx-item" data-act="thumb" type="button">🖼 Save HD Thumbnail</button>
+    <button class="ctx-item" data-act="index-tx" type="button">💬 Index for Transcript Search</button>
     <button class="ctx-item" data-act="txt" type="button">📄 Transcript (.txt)</button>
     <button class="ctx-item" data-act="srt" type="button">💬 Subtitles (.srt)</button>
     <button class="ctx-item" data-act="comments" type="button">💭 Export Comments</button>
     <div class="ctx-sep"></div>
     <button class="ctx-item" data-act="remove" style="color:var(--danger)" type="button">🗑 Remove</button>
   </div>
+
+  ${renderMiniShell()}
+  ${renderLibraryDeleteModalShell()}
+  ${renderTranscriptViewerModalShell()}
+  ${renderPaletteShell()}
+  ${renderWizardShell()}
 
   <!-- Toast Stack -->
   <div id="toast-container" class="toast-container"></div>
@@ -212,13 +262,17 @@ function buildShell() {
 
 function applyTranslations() {
   const t = createTranslator(state.settings.language);
-  document.documentElement.lang = state.settings.language || "en";
+  const lang = state.settings.language || "en";
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
   document.querySelectorAll<HTMLElement>("[data-i18n]").forEach((el) => {
     const key = el.dataset.i18n!;
     el.textContent = t(key);
   });
   $<HTMLInputElement>("url-input").placeholder = t("urlPlaceholder");
   $<HTMLInputElement>("filter-input").placeholder = t("filterPlaceholder");
+  const txInp = document.getElementById("tx-query-input") as HTMLInputElement | null;
+  if (txInp) txInp.placeholder = t("txPlaceholder");
   updateColumnHeadings();
 }
 
@@ -239,10 +293,18 @@ function switchView(view: ViewKey) {
   document.querySelectorAll<HTMLButtonElement>("#main-nav .side-nav-btn[data-view]").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === view);
   });
-  (["search", "explorer", "queue", "analytics", "settings"] as ViewKey[]).forEach((v) => {
+  ALL_VIEWS.forEach((v) => {
     $(`view-${v}`).classList.toggle("active", v === view);
   });
   if (view === "search") renderSearchView();
+  if (view === "transcripts") {
+    renderTranscripts();
+    if (state.txIndex.length === 0) void refreshTranscriptIndex();
+  }
+  if (view === "library") {
+    renderLibrary();
+    void refreshLibraryStats();
+  }
   if (view === "analytics") void renderAnalytics();
   if (view === "queue") renderQueue();
   if (view === "settings") {
@@ -267,13 +329,18 @@ function bindShellEvents() {
   };
 
   $("open-bm-btn").onclick = openBookmarksDrawer;
+  $("open-palette-btn").onclick = openPalette;
+  $("mini-toggle-btn").onclick = () => void toggleMiniMode();
   $("sidebar-ai-pill").onclick = openAiSettings;
 
   $("rail-toggle-btn").onclick = () => {
-    state.sidebarCollapsed = !state.sidebarCollapsed;
     const sb = $("sidebar");
+    const isFocus = state.settings.uiTemplate === "focus";
+    const isVisuallyCollapsed =
+      sb.classList.contains("collapsed") || (isFocus && !sb.classList.contains("force-open"));
+    state.sidebarCollapsed = !isVisuallyCollapsed;
     sb.classList.toggle("collapsed", state.sidebarCollapsed);
-    sb.classList.toggle("force-open", !state.sidebarCollapsed && state.settings.uiTemplate === "focus");
+    sb.classList.toggle("force-open", !state.sidebarCollapsed && isFocus);
     $("rail-toggle-btn").textContent = state.sidebarCollapsed ? "›" : "‹";
   };
 
@@ -297,18 +364,55 @@ function bindShellEvents() {
 
   // Global keyboard shortcuts
   document.addEventListener("keydown", (e) => {
-    const tag = (document.activeElement as HTMLElement)?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if ($("wizard-backdrop")?.classList.contains("open")) return;
+      if ($("palette-backdrop").classList.contains("open")) {
+        closePalette();
+      } else {
+        openPalette();
+      }
+      return;
+    }
+
     if (e.key === "Escape") {
-      $("format-backdrop").classList.remove("open");
-      $("ai-backdrop").classList.remove("open");
-      $("bm-backdrop").classList.remove("open");
-      $("ctx-menu").classList.remove("open");
+      if ($("palette-backdrop").classList.contains("open")) {
+        e.preventDefault();
+        e.stopPropagation();
+        closePalette();
+        return;
+      }
+      if ($("wizard-backdrop").classList.contains("open")) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeOnboarding();
+        return;
+      }
+      let closedOverlay = false;
+      for (const id of [
+        "tx-viewer-backdrop",
+        "lib-delete-backdrop",
+        "format-backdrop",
+        "ai-backdrop",
+        "bm-backdrop",
+        "ctx-menu",
+      ]) {
+        const el = document.getElementById(id);
+        if (el?.classList.contains("open")) {
+          el.classList.remove("open");
+          closedOverlay = true;
+        }
+      }
       if (state.searchPreflight) {
         state.searchPreflight = null;
         renderSearchView();
+        closedOverlay = true;
       }
+      if (closedOverlay) return;
     }
+
+    const tag = (document.activeElement as HTMLElement)?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (state.view !== "explorer") return;
     if (e.ctrlKey && e.key.toLowerCase() === "a") {
       e.preventDefault();
@@ -354,22 +458,35 @@ async function init() {
   appBus.applyTranslations = applyTranslations;
   appBus.saveBatchSubs = saveBatchSubs;
   appBus.exportItems = exportItemsAction;
+  appBus.indexTranscripts = indexTranscriptsFlow;
+  appBus.openTranscriptSearch = openTranscriptSearch;
+  appBus.renderLibrary = renderLibrary;
+  appBus.renderTranscripts = renderTranscripts;
+  appBus.renderMini = renderMini;
+  appBus.toggleMiniMode = toggleMiniMode;
+  appBus.openPalette = openPalette;
+  appBus.openOnboarding = openOnboarding;
 
   // Live OS dark/light updates when theme === "system"
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
     if (state.settings.theme === "system") {
-      applyThemeAndTemplate(state.settings.theme, state.settings.uiTemplate);
+      void applyAppearance(state.settings.theme, state.settings.uiTemplate, state.settings.windowEffect || "none");
     }
   });
 
   buildShell();
   bindShellEvents();
   bindSearchEvents();
+  bindTranscriptsEvents();
   bindExplorerEvents();
+  bindLibraryEvents();
   bindQueueEvents();
   bindAnalyticsEvents();
   bindSettingsEvents();
   bindModalEvents();
+  bindMiniEvents();
+  bindPaletteEvents();
+  bindWizardEvents();
 
   // Live backend events
   await listen<{ count: number; message: string }>("fetch-progress", (e) => {
@@ -378,13 +495,35 @@ async function init() {
   await listen<{ message: string }>("tool-progress", (e) => {
     setStatus(e.payload.message);
   });
+  await listen<TranscriptIndexProgress>("transcript-index-progress", (e) => {
+    state.txProgress = e.payload;
+    setStatus(
+      `Indexing transcripts (${e.payload.done}/${e.payload.total}): ${e.payload.currentTitle || "…"}`
+    );
+    syncGlobalProgress();
+    if (state.view === "transcripts") renderTranscripts();
+  });
+  await listen<boolean>("queue-cleared", () => {
+    for (const [id, j] of [...state.jobs.entries()]) {
+      if (!ACTIVE_STATUSES.has(j.status)) state.jobs.delete(id);
+    }
+    renderQueue();
+    if (state.view === "library") renderLibrary();
+    if (state.miniMode) renderMini();
+    syncGlobalProgress();
+  });
   await listen<DownloadJob>("queue-update", (e) => {
     const job = e.payload;
     const prev = state.jobs.get(job.jobId)?.status;
     state.jobs.set(job.jobId, job);
     renderQueue();
+    if (state.miniMode) renderMini();
     syncGlobalProgress();
     if (job.status === "completed" && prev !== "completed") {
+      if (state.view === "library") {
+        renderLibrary();
+        void refreshLibraryStats();
+      }
       if (state.settings.notifyOnComplete) {
         showToast(`Downloaded: ${job.title.slice(0, 44)}`, "success");
       }
@@ -416,7 +555,13 @@ async function init() {
     $("pro-track").classList.toggle("on", state.settings.proMode);
     $("pro-bar").classList.toggle("hidden", !state.settings.proMode);
 
-    applyThemeAndTemplate(state.settings.theme, state.settings.uiTemplate);
+    const sb = $("sidebar");
+    state.sidebarCollapsed = state.settings.uiTemplate === "focus";
+    sb.classList.remove("force-open");
+    sb.classList.toggle("collapsed", state.sidebarCollapsed);
+    $("rail-toggle-btn").textContent = state.sidebarCollapsed ? "›" : "‹";
+
+    await applyAppearance(state.settings.theme, state.settings.uiTemplate, state.settings.windowEffect || "none");
     applyTranslations();
     renderTools();
     renderQueue();
@@ -424,6 +569,10 @@ async function init() {
     renderSearchView();
     await refreshAiUsage(false);
     updateSidebarAiStatus();
+    void refreshTranscriptIndex();
+    if (!state.settings.onboardingDone) {
+      openOnboarding();
+    }
 
     if (!tools.ytdlpReady || !tools.ffmpegReady) {
       setStatus("Missing media tools — click Verify / Update in the sidebar to auto-install yt-dlp & ffmpeg");

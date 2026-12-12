@@ -156,6 +156,8 @@ pub struct AppSettings {
     pub ai_daily_token_limit: u64,
     pub ollama_url: String,
     pub ollama_model: String,
+    pub onboarding_done: bool,
+    pub window_effect: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -392,6 +394,8 @@ impl Default for AppSettings {
             ai_daily_token_limit: 150_000,
             ollama_url: "http://localhost:11434".to_string(),
             ollama_model: "llama3.2".to_string(),
+            onboarding_done: false,
+            window_effect: "none".to_string(),
         }
     }
 }

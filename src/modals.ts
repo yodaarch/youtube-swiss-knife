@@ -22,6 +22,7 @@ export async function openFormatPicker(item: VideoItem | null) {
   await ensureSettingsSynced();
   state.formatItem = item;
   $("format-modal-title").textContent = `Streams — ${item.title.slice(0, 56)}`;
+  $("format-modal-title").title = item.title;
   $("format-tbody").innerHTML = `<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--text-muted)">Inspecting available streams…</td></tr>`;
   $("format-backdrop").classList.add("open");
   state.busyCount++;
@@ -37,13 +38,13 @@ export async function openFormatPicker(item: VideoItem | null) {
             ? `Video · ${esc(f.vcodec)} (+ best audio)`
             : `${esc(f.vcodec)} + ${esc(f.acodec)}`;
         return `<tr>
-          <td style="font-weight:700;color:var(--accent)">${esc(f.formatId)}</td>
+          <td style="font-weight:700;color:var(--accent-soft-fg)">${esc(f.formatId)}</td>
           <td>${esc(f.ext)}</td>
           <td>${esc(f.resolution)}</td>
           <td style="color:var(--text-muted)">${f.fps ? Math.round(f.fps) : "—"}</td>
           <td style="color:var(--text-muted)" title="${esc(f.note)}">${codecs}</td>
-          <td style="text-align:right;font-variant-numeric:tabular-nums">${fmtBytes(f.filesize)}</td>
-          <td style="text-align:right"><button class="btn btn-primary btn-sm" data-dl-fmt="${esc(f.formatId)}">Download</button></td>
+          <td style="text-align:end;font-variant-numeric:tabular-nums">${fmtBytes(f.filesize)}</td>
+          <td style="text-align:end"><button class="btn btn-primary btn-sm" data-dl-fmt="${esc(f.formatId)}">Download</button></td>
         </tr>`;
       })
       .join("");
@@ -223,6 +224,7 @@ export async function runAiSummary(
   state.aiPendingItem = item;
   $<HTMLSelectElement>("ai-style-select").value = style;
   $("ai-modal-title").textContent = `✨ AI Summary — ${item.title.slice(0, 48)}`;
+  $("ai-modal-title").title = item.title;
   $("ai-confirm-card").classList.add("hidden");
   $("ai-meta-bar").classList.add("hidden");
   const pre = $("ai-summary-text");
@@ -288,7 +290,7 @@ export function renderBookmarksDrawer() {
           <div style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.name)}</div>
           <div style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.url)}</div>
         </div>
-        <div class="dock-group">
+        <div class="dock-group" style="flex-shrink:0">
           <button class="btn btn-primary btn-sm" data-bm-fetch="${realIdx}">Fetch</button>
           <button class="btn btn-sm" data-bm-del="${realIdx}">✕</button>
         </div>
@@ -303,6 +305,11 @@ export function openBookmarksDrawer() {
 }
 
 export function bindModalEvents() {
+  const aiDock = document.querySelector<HTMLElement>("#ai-backdrop .modal-header .dock-group");
+  if (aiDock) aiDock.style.flexShrink = "0";
+  $("format-close-btn").style.flexShrink = "0";
+  $("bm-close-btn").style.flexShrink = "0";
+
   // Bookmarks Drawer
   $("bm-close-btn").onclick = () => $("bm-backdrop").classList.remove("open");
   $("bm-backdrop").onclick = (e) => {

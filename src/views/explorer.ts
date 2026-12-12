@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { attachHoverScrub } from "../components/scrub";
 import { createTranslator } from "../i18n";
 import { DOWNLOAD_PRESETS } from "../themes";
 import {
@@ -24,7 +25,7 @@ export function renderExplorerViewShell(t: (k: string) => string): string {
   return `
     <!-- Clean Explorer URL / Channel Fetch Bar -->
     <div class="card explorer-omnibox">
-      <div class="input-wrap">
+      <div class="input-wrap" style="min-width:220px">
         <input id="url-input" class="input" type="text" placeholder="${esc(t("urlPlaceholder"))}" />
         <button id="clear-url-btn" class="clear-input-btn" title="Clear" type="button">✕</button>
       </div>
@@ -39,7 +40,7 @@ export function renderExplorerViewShell(t: (k: string) => string): string {
     </div>
 
     <div class="card filter-bar">
-      <input id="filter-input" class="input input-sm" style="width:230px" placeholder="${esc(t("filterPlaceholder"))}" />
+      <input id="filter-input" class="input input-sm" style="width:230px;max-width:100%" placeholder="${esc(t("filterPlaceholder"))}" />
       <div class="segmented seg-sm" id="dur-nav">
         <button class="seg-btn active" data-dur="all">All</button>
         <button class="seg-btn" data-dur="short">&lt; 5m</button>
@@ -102,6 +103,7 @@ export function renderExplorerViewShell(t: (k: string) => string): string {
             <button id="insp-txt-btn" class="btn btn-sm" data-i18n="textTxt" type="button">${t("textTxt")}</button>
             <button id="insp-srt-btn" class="btn btn-sm" data-i18n="srtSub" type="button">${t("srtSub")}</button>
           </div>
+          <button id="insp-index-tx-btn" class="btn btn-sm" style="width:100%" type="button" title="Index transcript for instant 0-token phrase search">💬 Index Transcript</button>
           <button id="insp-open-btn" class="btn btn-ghost btn-sm" style="width:100%" type="button"><span data-i18n="openBrowser">${t("openBrowser")}</span> ↗</button>
         </div>
       </aside>
@@ -119,6 +121,7 @@ export function renderExplorerViewShell(t: (k: string) => string): string {
         <div class="dock-group">
           <button id="import-btn" class="btn" data-i18n="importUrls" type="button">${t("importUrls")}</button>
           <button id="export-btn" class="btn" data-i18n="exportList" type="button">${t("exportList")}</button>
+          <button id="index-tx-btn" class="btn" type="button" title="Index transcripts for instant 0-token phrase search">💬 Index Transcripts</button>
           <button id="batch-txt-btn" class="btn" data-i18n="batchTxt" type="button">${t("batchTxt")}</button>
           <button id="batch-srt-btn" class="btn" data-i18n="batchSrt" type="button">${t("batchSrt")}</button>
         </div>
@@ -210,6 +213,9 @@ export function renderExplorer() {
 export function renderInspector() {
   const item = getFocusedItem();
   const thumb = $("insp-thumb");
+  delete thumb.dataset.scrubFrame;
+  delete thumb.dataset.scrubFailed;
+  delete thumb.dataset.scrubBase;
   if (!item) {
     thumb.innerHTML = "Select a video";
     $("insp-title").textContent = "No video selected";
@@ -610,9 +616,11 @@ export function bindExplorerEvents() {
       renderInspector();
     }
     const menu = $("ctx-menu");
-    menu.style.left = `${Math.min(window.innerWidth - 210, e.clientX)}px`;
-    menu.style.top = `${Math.min(window.innerHeight - 310, e.clientY)}px`;
     menu.classList.add("open");
+    const w = menu.offsetWidth || 210;
+    const h = menu.offsetHeight || 370;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, e.clientX))}px`;
+    menu.style.top = `${Math.max(8, Math.min(window.innerHeight - h - 8, e.clientY))}px`;
   };
   document.addEventListener("click", () => $("ctx-menu").classList.remove("open"));
   $("ctx-menu").onclick = (e) => {
@@ -634,17 +642,42 @@ export function bindExplorerEvents() {
     } else if (act === "thumb") void saveThumbnailAction(item);
     else if (act === "txt") void saveTranscriptAction(item, "txt");
     else if (act === "srt") void saveTranscriptAction(item, "srt");
-    else if (act === "comments") void exportCommentsAction(item);
+    else if (act === "index-tx") {
+      const checked = state.items.filter((i) => i.selected);
+      const targetItems = checked.length ? checked : item ? [item] : [];
+      if (targetItems.length === 0) {
+        showToast("Select a video first.", "info");
+        return;
+      }
+      void appBus.indexTranscripts(targetItems);
+    } else if (act === "comments") void exportCommentsAction(item);
     else if (act === "remove") removeSelectedItems();
   };
 
-  // Inspector buttons
+  // Inspector buttons & hover scrubbing
+  attachHoverScrub($("insp-thumb"), "#insp-thumb", () => {
+    const item = getFocusedItem();
+    if (!item) return null;
+    const baseSrc =
+      item.thumbnailUrl ||
+      (item.videoId.length === 11 ? `https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg` : "");
+    if (!baseSrc) return null;
+    return { videoId: item.videoId, duration: item.duration, baseSrc };
+  });
   $("insp-ai-btn").onclick = () => void appBus.runAiSummary(getFocusedItem());
   $("insp-formats-btn").onclick = () => void appBus.openFormatPicker(getFocusedItem());
   $("insp-thumb-btn").onclick = () => void saveThumbnailAction(getFocusedItem());
   $("insp-comments-btn").onclick = () => void exportCommentsAction(getFocusedItem());
   $("insp-txt-btn").onclick = () => void saveTranscriptAction(getFocusedItem(), "txt");
   $("insp-srt-btn").onclick = () => void saveTranscriptAction(getFocusedItem(), "srt");
+  $("insp-index-tx-btn").onclick = () => {
+    const item = getFocusedItem();
+    if (!item) {
+      showToast("Select a video first.", "info");
+      return;
+    }
+    void appBus.indexTranscripts([item]);
+  };
   $("insp-open-btn").onclick = () => {
     const item = getFocusedItem();
     if (item?.url) openUrl(item.url);
@@ -697,6 +730,15 @@ export function bindExplorerEvents() {
     }
   };
 
+  $("index-tx-btn").onclick = () => {
+    const selected = state.items.filter((i) => i.selected);
+    const targets = selected.length > 0 ? selected : state.visible;
+    if (targets.length === 0) {
+      showToast("Load or select one or more videos first.", "info");
+      return;
+    }
+    void appBus.indexTranscripts(targets);
+  };
   $("batch-txt-btn").onclick = () => void saveBatchSubs(state.items.filter((i) => i.selected), "txt");
   $("batch-srt-btn").onclick = () => void saveBatchSubs(state.items.filter((i) => i.selected), "srt");
 }

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { $, ACTIVE_STATUSES, esc, setStatus, showToast, state, syncGlobalProgress } from "../state";
+import { $, ACTIVE_STATUSES, appBus, esc, setStatus, showToast, state, syncGlobalProgress } from "../state";
 import type { DownloadJob } from "../types";
 
 export function renderQueueViewShell(): string {
@@ -16,7 +16,8 @@ export function renderQueueViewShell(): string {
         <button class="seg-btn active" data-qtab="active">Active Queue</button>
         <button class="seg-btn" data-qtab="history">History</button>
       </div>
-      <div class="dock-group" style="margin-left:auto">
+      <div class="dock-group" style="margin-inline-start:auto">
+        <button id="queue-mini-btn" class="btn btn-sm" type="button" title="Switch to compact always-on-top Mini Mode">🗗 Mini Mode</button>
         <button id="cancel-all-btn" class="btn btn-danger btn-sm" disabled type="button">Cancel All</button>
         <button id="clear-history-btn" class="btn btn-sm" type="button">Clear History</button>
       </div>
@@ -27,12 +28,12 @@ export function renderQueueViewShell(): string {
         <table class="data-table">
           <thead>
             <tr>
-              <th style="width:120px">Status</th>
+              <th style="width:118px">Status</th>
               <th>Title</th>
-              <th style="width:120px">Preset</th>
-              <th style="width:170px">Progress / File</th>
-              <th style="width:125px">Speed / ETA</th>
-              <th style="width:165px;text-align:right">Actions</th>
+              <th style="width:104px">Preset</th>
+              <th style="width:145px">Progress / File</th>
+              <th style="width:110px">Speed / ETA</th>
+              <th style="width:142px;text-align:end">Actions</th>
             </tr>
           </thead>
           <tbody id="queue-tbody"></tbody>
@@ -43,6 +44,9 @@ export function renderQueueViewShell(): string {
 }
 
 export function renderQueue() {
+  document.querySelectorAll<HTMLButtonElement>("#queue-sub-nav .seg-btn").forEach((b) =>
+    b.classList.toggle("active", b.dataset.qtab === state.queueTab)
+  );
   const all = [...state.jobs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   let nAct = 0;
   let nQ = 0;
@@ -87,7 +91,7 @@ export function renderQueue() {
   tbody.innerHTML = list
     .map((j) => {
       const progCell = ACTIVE_STATUSES.has(j.status)
-        ? `<div style="display:flex;align-items:center;gap:8px"><div class="mini-progress"><div class="mini-progress-fill" style="width:${j.progress.toFixed(1)}%"></div></div><span style="font-size:11px;width:36px;text-align:right">${Math.round(j.progress)}%</span></div>`
+        ? `<div style="display:flex;align-items:center;gap:8px"><div class="mini-progress"><div class="mini-progress-fill" style="width:${j.progress.toFixed(1)}%"></div></div><span style="font-size:11px;width:36px;flex-shrink:0;text-align:end">${Math.round(j.progress)}%</span></div>`
         : `<span title="${esc(j.filepath || j.errorMessage || "")}" style="color:var(--text-muted)">${esc((j.filepath || j.errorMessage || "—").split(/[\\/]/).pop() || "")}</span>`;
 
       const speedEta = ACTIVE_STATUSES.has(j.status)
@@ -107,7 +111,7 @@ export function renderQueue() {
         <td style="color:var(--text-muted)">${esc(j.preset)}</td>
         <td>${progCell}</td>
         <td style="color:var(--text-muted);font-variant-numeric:tabular-nums">${speedEta}</td>
-        <td style="text-align:right">${actions}</td>
+        <td style="text-align:end"><div class="dock-group" style="justify-content:flex-end;gap:4px">${actions}</div></td>
       </tr>`;
     })
     .join("");
@@ -123,9 +127,14 @@ export function bindQueueEvents() {
     );
     renderQueue();
   };
+  $("queue-mini-btn").onclick = () => {
+    void appBus.toggleMiniMode();
+  };
   $("cancel-all-btn").onclick = async () => {
     const count = await invoke<number>("cancel_all_downloads");
+    renderQueue();
     syncGlobalProgress();
+    if (state.miniMode) appBus.renderMini();
     if (count > 0) {
       showToast(`Cancelled ${count} download(s)`, "warning");
       setStatus(`Cancelled ${count} download(s)`);
@@ -137,6 +146,9 @@ export function bindQueueEvents() {
       if (!ACTIVE_STATUSES.has(j.status)) state.jobs.delete(id);
     }
     renderQueue();
+    syncGlobalProgress();
+    appBus.renderLibrary();
+    if (state.miniMode) appBus.renderMini();
     showToast("Download history cleared", "info");
   };
   $("queue-tbody").onclick = async (e) => {
@@ -144,11 +156,17 @@ export function bindQueueEvents() {
     if (!btn) return;
     const jid = btn.dataset.jid!;
     const job = state.jobs.get(jid);
-    if (btn.dataset.qact === "cancel") await invoke("cancel_download", { jobId: jid });
-    else if (btn.dataset.qact === "retry") {
+    if (btn.dataset.qact === "cancel") {
+      await invoke("cancel_download", { jobId: jid });
+      syncGlobalProgress();
+      if (state.miniMode) appBus.renderMini();
+    } else if (btn.dataset.qact === "retry") {
       const nj = await invoke<DownloadJob>("retry_download", { jobId: jid });
       state.jobs.set(nj.jobId, nj);
       renderQueue();
+      syncGlobalProgress();
+      appBus.renderLibrary();
+      if (state.miniMode) appBus.renderMini();
     } else if (btn.dataset.qact === "open" && job?.filepath)
       await invoke("open_path", { path: job.filepath, reveal: false });
     else if (btn.dataset.qact === "reveal" && job)

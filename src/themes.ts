@@ -1,3 +1,5 @@
+import { invoke } from "@tauri-apps/api/core";
+
 export interface ThemeMeta {
   id: string;
   label: string;
@@ -88,12 +90,116 @@ export const GEMINI_MODEL_PRESETS: Array<{ id: string; label: string; costHint: 
   },
 ];
 
-export function applyThemeAndTemplate(theme: string, template: string) {
+export interface WindowEffectMeta {
+  id: "none" | "mica" | "acrylic" | "tabbed";
+  label: string;
+  description: string;
+}
+
+export const WINDOW_EFFECTS: WindowEffectMeta[] = [
+  {
+    id: "none",
+    label: "Solid Theme (Default)",
+    description: "Opaque theme surface colors — crisp and consistent on all Windows versions.",
+  },
+  {
+    id: "mica",
+    label: "Windows 11 Mica",
+    description: "Subtle desktop wallpaper tinting with translucent glass cards (Windows 11).",
+  },
+  {
+    id: "acrylic",
+    label: "Acrylic Glass",
+    description: "Frosted translucent blur over windows behind the app.",
+  },
+  {
+    id: "tabbed",
+    label: "Windows 11 Tabbed",
+    description: "Rich Windows 11 tabbed Mica backdrop for high-contrast depth.",
+  },
+];
+
+export interface WindowAppearanceResult {
+  themeMode: "dark" | "light" | string;
+  effect: WindowEffectMeta["id"] | string;
+}
+
+const VALID_THEME_IDS = new Set(THEME_LIST.map((t) => t.id));
+let currentTheme = "obsidian";
+let currentWindowEffect: WindowEffectMeta["id"] = "none";
+let appearanceSeq = 0;
+
+export function isLightTheme(effectiveTheme: string): boolean {
+  return effectiveTheme === "light" || effectiveTheme === "frost";
+}
+
+export function resolveEffectiveTheme(theme: string): string {
   let effective = theme || "obsidian";
   if (effective === "dark") effective = "obsidian";
   if (effective === "system") {
     effective = window.matchMedia("(prefers-color-scheme: dark)").matches ? "obsidian" : "light";
   }
+  return VALID_THEME_IDS.has(effective) ? effective : "obsidian";
+}
+
+function normalizeWindowEffect(effect?: string): WindowEffectMeta["id"] {
+  return effect === "mica" || effect === "acrylic" || effect === "tabbed" ? effect : "none";
+}
+
+async function syncNativeAppearance(theme: string, effect: WindowEffectMeta["id"]): Promise<void> {
+  const seq = ++appearanceSeq;
+  const effective = resolveEffectiveTheme(theme);
+  const themeMode = theme === "system" ? "system" : isLightTheme(effective) ? "light" : "dark";
+  try {
+    const res = await invoke<WindowAppearanceResult | string>("set_window_appearance", {
+      themeMode,
+      effect,
+    });
+    if (seq !== appearanceSeq) return;
+    const resolvedMode = typeof res === "string" ? res : res?.themeMode;
+    const appliedEffect = typeof res === "string" ? effect : normalizeWindowEffect(res?.effect);
+    if (theme === "system") {
+      document.documentElement.setAttribute(
+        "data-theme",
+        resolvedMode === "light" ? "light" : "obsidian"
+      );
+    }
+    currentWindowEffect = appliedEffect;
+    document.documentElement.setAttribute("data-effect", appliedEffect);
+  } catch {
+    if (seq !== appearanceSeq) return;
+    currentWindowEffect = "none";
+    document.documentElement.setAttribute("data-effect", "none");
+  }
+}
+
+export async function applyWindowEffect(effect: string, theme?: string): Promise<void> {
+  const normalized = normalizeWindowEffect(effect);
+  currentWindowEffect = normalized;
+  if (theme !== undefined) {
+    currentTheme = theme || "obsidian";
+  }
+  document.documentElement.setAttribute("data-effect", normalized);
+  await syncNativeAppearance(currentTheme, normalized);
+}
+
+export async function applyAppearance(
+  theme: string,
+  template: string,
+  windowEffect?: string
+): Promise<void> {
+  const normalizedTheme = theme || "obsidian";
+  const effective = resolveEffectiveTheme(normalizedTheme);
   document.documentElement.setAttribute("data-theme", effective);
   document.documentElement.setAttribute("data-template", template || "standard");
+  currentTheme = normalizedTheme;
+  if (windowEffect !== undefined) {
+    currentWindowEffect = normalizeWindowEffect(windowEffect);
+  }
+  document.documentElement.setAttribute("data-effect", currentWindowEffect);
+  await syncNativeAppearance(currentTheme, currentWindowEffect);
+}
+
+export function applyThemeAndTemplate(theme: string, template: string, windowEffect?: string) {
+  void applyAppearance(theme, template, windowEffect);
 }
