@@ -14,6 +14,8 @@ pub struct VideoItem {
     pub upload_date: Option<String>,
     pub filesize_approx: Option<u64>,
     pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
     pub media_type: String,
 }
 
@@ -145,8 +147,195 @@ pub struct AppSettings {
     pub ai_provider: String,
     pub gemini_api_key: String,
     pub gemini_model: String,
+    pub ai_thinking_level: String,
+    pub ai_max_output_tokens: u32,
+    pub ai_max_transcript_chars: usize,
+    pub ai_enable_cache: bool,
+    pub ai_confirm_before_send: bool,
+    pub ai_daily_request_limit: u32,
+    pub ai_daily_token_limit: u64,
     pub ollama_url: String,
     pub ollama_model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCacheEntry {
+    pub cache_key: String,
+    pub video_key: String,
+    pub title: String,
+    pub style: String,
+    pub provider: String,
+    pub model: String,
+    pub summary: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub thought_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub raw_chars: usize,
+    pub compacted_chars: usize,
+    pub was_truncated: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiUsageStats {
+    pub today_date: String,
+    pub today_requests: u32,
+    pub today_input_tokens: u64,
+    pub today_output_tokens: u64,
+    pub today_thought_tokens: u64,
+    pub today_total_tokens: u64,
+    pub today_estimated_cost_usd: f64,
+    pub today_cache_hits: u32,
+    pub total_requests: u64,
+    pub total_tokens: u64,
+    pub total_estimated_cost_usd: f64,
+    pub total_cache_hits: u64,
+    pub cooldown_until_epoch: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiUsageSummary {
+    pub stats: AiUsageStats,
+    pub cached_entries: usize,
+    pub cooldown_remaining_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSummaryResult {
+    pub summary: String,
+    pub cached: bool,
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub thought_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub raw_chars: usize,
+    pub compacted_chars: usize,
+    pub saved_percent: u8,
+    pub was_truncated: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPreflight {
+    pub status: String,
+    pub provider: String,
+    pub model: String,
+    pub thinking_level: String,
+    pub max_output_tokens: u32,
+    pub raw_chars: usize,
+    pub compacted_chars: usize,
+    pub saved_percent: u8,
+    pub was_truncated: bool,
+    pub estimated_input_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub estimated_max_cost_usd: f64,
+    pub today_requests: u32,
+    pub daily_request_limit: u32,
+    pub today_total_tokens: u64,
+    pub daily_token_limit: u64,
+    pub cached_result: Option<AiSummaryResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiKeyTestResult {
+    pub valid: bool,
+    pub message: String,
+    pub model_available: bool,
+    pub available_models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiVideoMatch {
+    pub video_id: String,
+    pub score: u8,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSearchResult {
+    pub query: String,
+    pub scope: String,
+    pub matches: Vec<AiVideoMatch>,
+    #[serde(default)]
+    pub themes: Vec<AiTopicGroup>,
+    pub evaluated_count: usize,
+    pub cached: bool,
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub thought_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSearchCacheEntry {
+    pub cache_key: String,
+    pub result: AiSearchResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTopicGroup {
+    pub name: String,
+    pub description: String,
+    pub video_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiThemesResult {
+    pub themes: Vec<AiTopicGroup>,
+    pub evaluated_count: usize,
+    pub cached: bool,
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub thought_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiThemesCacheEntry {
+    pub cache_key: String,
+    pub result: AiThemesResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCatalogPreflight {
+    pub status: String,
+    pub action: String,
+    pub provider: String,
+    pub model: String,
+    pub thinking_level: String,
+    pub evaluated_count: usize,
+    pub total_count: usize,
+    pub estimated_input_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub today_requests: u32,
+    pub daily_request_limit: u32,
+    pub today_total_tokens: u64,
+    pub daily_token_limit: u64,
+    pub cached_search: Option<AiSearchResult>,
+    pub cached_themes: Option<AiThemesResult>,
 }
 
 impl Default for AppSettings {
@@ -193,7 +382,14 @@ impl Default for AppSettings {
             notify_on_complete: true,
             ai_provider: "none".to_string(),
             gemini_api_key: String::new(),
-            gemini_model: "gemini-3.8-flash".to_string(),
+            gemini_model: "gemini-3.5-flash-lite".to_string(),
+            ai_thinking_level: "minimal".to_string(),
+            ai_max_output_tokens: 1024,
+            ai_max_transcript_chars: 24_000,
+            ai_enable_cache: true,
+            ai_confirm_before_send: true,
+            ai_daily_request_limit: 20,
+            ai_daily_token_limit: 150_000,
             ollama_url: "http://localhost:11434".to_string(),
             ollama_model: "llama3.2".to_string(),
         }

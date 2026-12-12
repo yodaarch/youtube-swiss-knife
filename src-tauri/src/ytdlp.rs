@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -174,6 +174,19 @@ fn parse_video_entry(entry: &Value, index: usize, fallback_channel: &str) -> Vid
         .unwrap_or(fallback_channel)
         .to_string();
 
+    let desc_snippet = entry
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.chars().count() > 180 {
+                format!("{}…", s.chars().take(179).collect::<String>())
+            } else {
+                s
+            }
+        });
+
     VideoItem {
         index,
         video_id: vid,
@@ -198,6 +211,7 @@ fn parse_video_entry(entry: &Value, index: usize, fallback_channel: &str) -> Vid
             .or_else(|| entry.get("filesize"))
             .and_then(|v| v.as_u64()),
         thumbnail_url: thumb,
+        description: desc_snippet,
         media_type: if entry.get("is_live").and_then(|v| v.as_bool()).unwrap_or(false) {
             "stream".to_string()
         } else {
@@ -439,13 +453,32 @@ fn unescape_html(input: &str) -> String {
 }
 
 fn clean_vtt_line(line: &str) -> String {
-    let tag_re = Regex::new(r"<[^>]+>").unwrap();
-    unescape_html(&tag_re.replace_all(line, "")).trim().to_string()
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let tag_re = TAG_RE.get_or_init(|| Regex::new(r"<[^>]+>").unwrap());
+    let unescaped = unescape_html(&tag_re.replace_all(line, ""));
+    unescaped.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn trim_word_overlap(prev: &str, next: &str) -> String {
+    let prev_words: Vec<&str> = prev.split_whitespace().collect();
+    let next_words: Vec<&str> = next.split_whitespace().collect();
+    let max_k = prev_words.len().min(next_words.len()).min(12);
+    for k in (3..=max_k).rev() {
+        let suffix = &prev_words[prev_words.len() - k..];
+        let prefix = &next_words[..k];
+        if suffix
+            .iter()
+            .zip(prefix.iter())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        {
+            return next_words[k..].join(" ");
+        }
+    }
+    next.to_string()
 }
 
 pub fn vtt_to_clean_text(content: &str) -> String {
-    let mut lines = Vec::new();
-    let mut seen = String::new();
+    let mut lines: Vec<String> = Vec::new();
     let mut in_note = false;
     for raw in content.lines() {
         let line = raw.trim();
@@ -471,8 +504,33 @@ pub fn vtt_to_clean_text(content: &str) -> String {
             continue;
         }
         let clean = clean_vtt_line(line);
-        if !clean.is_empty() && clean != seen {
-            seen = clean.clone();
+        if clean.is_empty() {
+            continue;
+        }
+        if lines
+            .iter()
+            .rev()
+            .take(3)
+            .any(|prev| prev.eq_ignore_ascii_case(&clean))
+        {
+            continue;
+        }
+        if let Some(last) = lines.last_mut() {
+            let last_low = last.to_lowercase();
+            let clean_low = clean.to_lowercase();
+            if clean_low.starts_with(&last_low) {
+                *last = clean;
+                continue;
+            }
+            if last_low.starts_with(&clean_low) {
+                continue;
+            }
+            let deduped = trim_word_overlap(last, &clean);
+            if deduped.is_empty() {
+                continue;
+            }
+            lines.push(deduped);
+        } else {
             lines.push(clean);
         }
     }
@@ -754,16 +812,42 @@ fn md_escape(s: &str) -> String {
     s.replace('|', "\\|").replace('\n', " ").replace('\r', "")
 }
 
+pub fn extract_url_from_import_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    // Support round-tripping "Title\thttps://..." lines exported with include_titles = true.
+    if trimmed.contains('\t') {
+        for part in trimmed.split('\t').rev() {
+            let p = part.trim();
+            if p.starts_with("http://") || p.starts_with("https://") {
+                return Some(p.to_string());
+            }
+        }
+    }
+    Some(trimmed.to_string())
+}
+
 pub fn export_items_file(
     items: &[VideoItem],
     destination: &Path,
     include_titles: bool,
+    fallback_format: &str,
 ) -> Result<(), String> {
     let ext = destination
         .extension()
         .and_then(|e| e.to_str())
-        .unwrap_or("csv")
-        .to_lowercase();
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let fb = fallback_format.trim().to_lowercase();
+            if fb.is_empty() {
+                "csv".to_string()
+            } else {
+                fb
+            }
+        });
     match ext.as_str() {
         "json" => {
             let text = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
@@ -774,13 +858,24 @@ pub fn export_items_file(
                 .iter()
                 .map(|r| {
                     if include_titles {
-                        format!("{}\t{}", r.title, r.url)
+                        let clean_title = r
+                            .title
+                            .replace(['\t', '\r', '\n'], " ")
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        format!("{clean_title}\t{}", r.url)
                     } else {
                         r.url.clone()
                     }
                 })
                 .collect();
-            fs::write(destination, format!("{}\n", lines.join("\n"))).map_err(|e| e.to_string())
+            let content = if lines.is_empty() {
+                String::new()
+            } else {
+                format!("{}\n", lines.join("\n"))
+            };
+            fs::write(destination, content).map_err(|e| e.to_string())
         }
         "md" | "markdown" => {
             let mut out = String::from("| Title | Channel | Views | URL |\n|---|---|---:|---|\n");
@@ -899,5 +994,76 @@ mod tests {
         assert!(!srt.contains("<c>"));
         assert!(srt.contains("00:00:01,000 --> 00:00:03,500"));
         assert!(srt.contains("Tom & Jerry's show > all"));
+    }
+
+    #[test]
+    fn test_vtt_rolling_caption_dedup() {
+        let sample = "\
+WEBVTT
+
+00:00:01.000 --> 00:00:02.000
+Welcome back
+
+00:00:02.000 --> 00:00:03.000
+Welcome back to the channel
+today we are going to
+
+00:00:03.000 --> 00:00:04.000
+today we are going to build a fast app
+";
+        let cleaned = vtt_to_clean_text(sample);
+        assert_eq!(cleaned.matches("Welcome back").count(), 1);
+        assert_eq!(cleaned.matches("today we are going to").count(), 1);
+        assert!(cleaned.contains("build a fast app"));
+    }
+
+    #[test]
+    fn test_export_txt_with_and_without_titles_and_roundtrip() {
+        let items = vec![
+            VideoItem {
+                index: 1,
+                video_id: "abc12345678".to_string(),
+                title: "Hello\tWorld\nTitle".to_string(),
+                url: "https://www.youtube.com/watch?v=abc12345678".to_string(),
+                channel: "Chan".to_string(),
+                views: Some(1234),
+                likes: None,
+                duration: Some(90),
+                upload_date: Some("20261201".to_string()),
+                filesize_approx: None,
+                thumbnail_url: None,
+                description: None,
+                media_type: "video".to_string(),
+            },
+        ];
+        let tmp_dir = std::env::temp_dir().join(format!("ytswk-exp-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let no_titles = tmp_dir.join("urls_only.txt");
+        export_items_file(&items, &no_titles, false, "txt").unwrap();
+        let raw_no = fs::read_to_string(&no_titles).unwrap();
+        assert_eq!(raw_no, "https://www.youtube.com/watch?v=abc12345678\n");
+        assert!(!raw_no.contains("Hello"));
+
+        let with_titles = tmp_dir.join("with_titles.txt");
+        export_items_file(&items, &with_titles, true, "txt").unwrap();
+        let raw_yes = fs::read_to_string(&with_titles).unwrap();
+        assert_eq!(
+            raw_yes,
+            "Hello World Title\thttps://www.youtube.com/watch?v=abc12345678\n"
+        );
+        assert_eq!(
+            extract_url_from_import_line(raw_yes.trim()).as_deref(),
+            Some("https://www.youtube.com/watch?v=abc12345678")
+        );
+
+        let no_ext = tmp_dir.join("export_no_ext");
+        export_items_file(&items, &no_ext, false, "txt").unwrap();
+        assert_eq!(
+            fs::read_to_string(&no_ext).unwrap(),
+            "https://www.youtube.com/watch?v=abc12345678\n"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

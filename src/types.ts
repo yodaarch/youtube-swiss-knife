@@ -10,6 +10,7 @@ export interface VideoItem {
   uploadDate: string | null;
   filesizeApprox: number | null;
   thumbnailUrl: string | null;
+  description: string | null;
   mediaType: string;
   selected?: boolean;
 }
@@ -124,6 +125,138 @@ export interface AppSettings {
   aiProvider: string;
   geminiApiKey: string;
   geminiModel: string;
+  aiThinkingLevel: string;
+  aiMaxOutputTokens: number;
+  aiMaxTranscriptChars: number;
+  aiEnableCache: boolean;
+  aiConfirmBeforeSend: boolean;
+  aiDailyRequestLimit: number;
+  aiDailyTokenLimit: number;
   ollamaUrl: string;
   ollamaModel: string;
+}
+
+export interface AiUsageStats {
+  todayDate: string;
+  todayRequests: number;
+  todayInputTokens: number;
+  todayOutputTokens: number;
+  todayThoughtTokens: number;
+  todayTotalTokens: number;
+  todayEstimatedCostUsd: number;
+  todayCacheHits: number;
+  totalRequests: number;
+  totalTokens: number;
+  totalEstimatedCostUsd: number;
+  totalCacheHits: number;
+  cooldownUntilEpoch: number | null;
+}
+
+export interface AiUsageSummary {
+  stats: AiUsageStats;
+  cachedEntries: number;
+  cooldownRemainingSecs: number;
+}
+
+export interface AiSummaryResult {
+  summary: string;
+  cached: boolean;
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  thoughtTokens: number;
+  cachedInputTokens: number;
+  estimatedCostUsd: number;
+  rawChars: number;
+  compactedChars: number;
+  savedPercent: number;
+  wasTruncated: boolean;
+  createdAt: string;
+}
+
+export interface AiPreflight {
+  status: "cached" | "confirm" | "ready";
+  provider: string;
+  model: string;
+  thinkingLevel: string;
+  maxOutputTokens: number;
+  rawChars: number;
+  compactedChars: number;
+  savedPercent: number;
+  wasTruncated: boolean;
+  estimatedInputTokens: number;
+  estimatedCostUsd: number;
+  estimatedMaxCostUsd: number;
+  todayRequests: number;
+  dailyRequestLimit: number;
+  todayTotalTokens: number;
+  dailyTokenLimit: number;
+  cachedResult: AiSummaryResult | null;
+}
+
+export interface GeminiKeyTestResult {
+  valid: boolean;
+  message: string;
+  modelAvailable: boolean;
+  availableModels: string[];
+}
+
+export interface AiVideoMatch {
+  videoId: string;
+  score: number;
+  reason: string;
+}
+
+export interface AiSearchResult {
+  query: string;
+  scope: string;
+  matches: AiVideoMatch[];
+  themes: AiTopicGroup[];
+  evaluatedCount: number;
+  cached: boolean;
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  thoughtTokens: number;
+  estimatedCostUsd: number;
+  createdAt: string;
+}
+
+export interface AiTopicGroup {
+  name: string;
+  description: string;
+  videoIds: string[];
+}
+
+export interface AiThemesResult {
+  themes: AiTopicGroup[];
+  evaluatedCount: number;
+  cached: boolean;
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  thoughtTokens: number;
+  estimatedCostUsd: number;
+  createdAt: string;
+}
+
+export interface AiCatalogPreflight {
+  status: "cached" | "confirm" | "ready";
+  action: "search" | "themes";
+  provider: string;
+  model: string;
+  thinkingLevel: string;
+  evaluatedCount: number;
+  totalCount: number;
+  estimatedInputTokens: number;
+  estimatedCostUsd: number;
+  todayRequests: number;
+  dailyRequestLimit: number;
+  todayTotalTokens: number;
+  dailyTokenLimit: number;
+  cachedSearch: AiSearchResult | null;
+  cachedThemes: AiThemesResult | null;
 }

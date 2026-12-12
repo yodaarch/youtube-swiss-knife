@@ -70,6 +70,24 @@ export const AI_STYLES = [
   { id: "ar", label: "ملخص بالعربية" },
 ];
 
+export const GEMINI_MODEL_PRESETS: Array<{ id: string; label: string; costHint: string }> = [
+  {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash-Lite (Recommended · Lowest Cost)",
+    costHint: "~$0.30 / 1M input · ~$2.50 / 1M output · High free-tier RPD & minimal thinking",
+  },
+  {
+    id: "gemini-3.1-flash-lite",
+    label: "Gemini 3.1 Flash-Lite (Ultra Budget)",
+    costHint: "~$0.25 / 1M input · ~$1.50 / 1M output · Ultra-cheap lightweight summaries",
+  },
+  {
+    id: "gemini-3.8-flash",
+    label: "Gemini 3.8 Flash (Balanced Quality)",
+    costHint: "~$0.75 / 1M input · ~$3.75 / 1M output · Stronger synthesis for dense videos",
+  },
+];
+
 export function applyThemeAndTemplate(theme: string, template: string) {
   let effective = theme || "obsidian";
   if (effective === "dark") effective = "obsidian";

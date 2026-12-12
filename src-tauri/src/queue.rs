@@ -75,6 +75,11 @@ impl DownloadManager {
         clip_end: Option<f64>,
         settings: AppSettings,
     ) -> Vec<DownloadJob> {
+        let out_dir = if settings.default_download_dir.trim().is_empty() {
+            AppSettings::default().default_download_dir
+        } else {
+            settings.default_download_dir.trim().to_string()
+        };
         let mut created = Vec::new();
         for item in items {
             let job = DownloadJob {
@@ -82,7 +87,7 @@ impl DownloadManager {
                 video_id: item.video_id,
                 title: item.title,
                 url: item.url,
-                output_dir: settings.default_download_dir.clone(),
+                output_dir: out_dir.clone(),
                 preset: preset.clone(),
                 format_id: format_id.clone(),
                 clip_start,
@@ -112,8 +117,14 @@ impl DownloadManager {
             .find(|j| j.job_id == job_id)
             .cloned()
             .ok_or_else(|| "Job not found".to_string())?;
+        let out_dir = if settings.default_download_dir.trim().is_empty() {
+            old.output_dir.clone()
+        } else {
+            settings.default_download_dir.trim().to_string()
+        };
         let new_job = DownloadJob {
             job_id: uuid::Uuid::new_v4().to_string(),
+            output_dir: out_dir,
             status: "queued".to_string(),
             progress: 0.0,
             speed: String::new(),
@@ -148,6 +159,44 @@ impl DownloadManager {
                 self.persist_and_emit(app, &job, true).await;
             }
         }
+    }
+
+    pub async fn cancel_all(&self, app: &AppHandle) -> usize {
+        let now = Utc::now().to_rfc3339();
+        let mut updated_jobs = Vec::new();
+        {
+            let mut guard = self.jobs.write().await;
+            for job in guard.iter_mut() {
+                if matches!(job.status.as_str(), "queued" | "downloading" | "processing") {
+                    job.status = "cancelled".to_string();
+                    job.speed.clear();
+                    job.eta.clear();
+                    job.error_message = Some("Cancelled by user".to_string());
+                    job.completed_at = Some(now.clone());
+                    updated_jobs.push(job.clone());
+                }
+            }
+            if !updated_jobs.is_empty() {
+                let _ = self.storage.save_history(&guard);
+            }
+        }
+        {
+            let mut cancelled = self.cancelled_ids.lock().await;
+            for job in &updated_jobs {
+                cancelled.insert(job.job_id.clone(), true);
+            }
+        }
+        let pids: Vec<u32> = {
+            let mut running = self.running_pids.lock().await;
+            running.drain().map(|(_, pid)| pid).collect()
+        };
+        for pid in pids {
+            kill_process_tree(pid);
+        }
+        for job in &updated_jobs {
+            let _ = app.emit("queue-update", job);
+        }
+        updated_jobs.len()
     }
 
     pub async fn clear_history(&self, app: &AppHandle) {
@@ -232,7 +281,11 @@ impl DownloadManager {
             return Err("This format or clip operation requires ffmpeg and ffprobe.".to_string());
         }
 
-        let out_dir = PathBuf::from(&job.output_dir);
+        let out_dir = if job.output_dir.trim().is_empty() {
+            PathBuf::from(AppSettings::default().default_download_dir)
+        } else {
+            PathBuf::from(job.output_dir.trim())
+        };
         fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
 
         let temp_gif_dir = if is_gif {
@@ -402,6 +455,10 @@ impl DownloadManager {
             .spawn()
             .map_err(|e| format!("Failed to start yt-dlp: {e}"))?;
         if let Some(pid) = child.id() {
+            if self.cancelled_ids.lock().await.contains_key(&job.job_id) {
+                kill_process_tree(pid);
+                return Err("Cancelled by user".to_string());
+            }
             self.running_pids.lock().await.insert(job.job_id.clone(), pid);
         }
 

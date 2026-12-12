@@ -1,4 +1,7 @@
-use crate::models::{AppSettings, Bookmark, DownloadJob};
+use crate::models::{
+    AiCacheEntry, AiSearchCacheEntry, AiThemesCacheEntry, AiUsageStats, AppSettings, Bookmark,
+    DownloadJob,
+};
 use serde::{de::DeserializeOwned, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,6 +40,22 @@ impl Storage {
         self.data_dir.join("archive.txt")
     }
 
+    pub fn ai_cache_path(&self) -> PathBuf {
+        self.data_dir.join("ai_cache.json")
+    }
+
+    pub fn ai_usage_path(&self) -> PathBuf {
+        self.data_dir.join("ai_usage.json")
+    }
+
+    pub fn ai_search_cache_path(&self) -> PathBuf {
+        self.data_dir.join("ai_search_cache.json")
+    }
+
+    pub fn ai_theme_cache_path(&self) -> PathBuf {
+        self.data_dir.join("ai_theme_cache.json")
+    }
+
     fn read_json<T: DeserializeOwned + Default>(&self, path: &Path) -> T {
         fs::read_to_string(path)
             .ok()
@@ -48,10 +67,14 @@ impl Storage {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let tmp = path.with_extension("json.tmp");
+        let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
         let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
         fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, path).map_err(|e| e.to_string())
+        if let Err(err) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.to_string());
+        }
+        Ok(())
     }
 
     pub fn load_settings(&self) -> AppSettings {
@@ -80,5 +103,37 @@ impl Storage {
 
     pub fn reset_archive(&self) -> Result<(), String> {
         fs::write(self.archive_path(), "").map_err(|e| e.to_string())
+    }
+
+    pub fn load_ai_cache(&self) -> Vec<AiCacheEntry> {
+        self.read_json(&self.ai_cache_path())
+    }
+
+    pub fn save_ai_cache(&self, entries: &[AiCacheEntry]) -> Result<(), String> {
+        self.write_json(&self.ai_cache_path(), &entries)
+    }
+
+    pub fn load_ai_usage(&self) -> AiUsageStats {
+        self.read_json(&self.ai_usage_path())
+    }
+
+    pub fn save_ai_usage(&self, stats: &AiUsageStats) -> Result<(), String> {
+        self.write_json(&self.ai_usage_path(), stats)
+    }
+
+    pub fn load_ai_search_cache(&self) -> Vec<AiSearchCacheEntry> {
+        self.read_json(&self.ai_search_cache_path())
+    }
+
+    pub fn save_ai_search_cache(&self, entries: &[AiSearchCacheEntry]) -> Result<(), String> {
+        self.write_json(&self.ai_search_cache_path(), &entries)
+    }
+
+    pub fn load_ai_theme_cache(&self) -> Vec<AiThemesCacheEntry> {
+        self.read_json(&self.ai_theme_cache_path())
+    }
+
+    pub fn save_ai_theme_cache(&self, entries: &[AiThemesCacheEntry]) -> Result<(), String> {
+        self.write_json(&self.ai_theme_cache_path(), &entries)
     }
 }
